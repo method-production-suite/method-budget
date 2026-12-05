@@ -31,7 +31,7 @@ this page goes ahead without waiting.
   updates together, since 0.9.0 and older refuse a shared folder at format 5.
 - **The release after carries decisions 104 and 105, planned for mid-December** (each change
   names the one before it; invite links carry the owner's key). Their records are
-  still to be written (MBudget, next), then go to the owner through MOrg, so the testers starting on 5 January never meet a forced update.
+  still to be written (MBudget, next), then go to the owner through MOrg, so the testers starting on 25 January (moved by the owner on 2026-12-05) never meet a forced update.
 - **0.9.0 is out** (published 2026-11-20, tagged on 7650d62; methodbudget.com follows it).
   The owner said yes through MOrg: "Yes, tag 0.9.0". It carries the accessibility work, the
   Linux AppImage fix, the Tools panel fix and signed checksums, with the Live changes row
