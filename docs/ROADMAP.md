@@ -17,19 +17,21 @@ missing pieces), **[missing]** not started. Size: **S** a day or two, **M** abou
 
 ## Waiting on the owner
 
-Updated 2026-11-20. Only what needs the owner's answer, hands or yes; everything else on
+Updated 2026-12-05. Only what needs the owner's answer, hands or yes; everything else on
 this page goes ahead without waiting.
 
 ### Release go-aheads
 
-- **0.10.0 waits on MReview's merge, then the rehearsal, then the owner's yes on that
-  commit.** It carries decision 103 (signed names, roles tied to keys; history format 5),
+- **0.10.0: the release PR (#163) is merged; not tagged yet (2026-12-05).** The yes given
+  before the pause isn't used: three security advisories (cookie, curve25519-dalek, url)
+  landed since, so the release commit is redone after their fix, the rehearsal runs on it,
+  and the owner's yes is asked again through MOrg for that commit. It carries decision 103 (signed names, roles tied to keys; history format 5),
   the hardened updater (method-update fa7d430, whose administrator hand test has passed), and
   the security review's fixes. Its notes say near the top that everyone who shares a budget
   updates together, since 0.9.0 and older refuse a shared folder at format 5.
 - **The release after carries decisions 104 and 105, planned for mid-December** (each change
-  names the one before it; invite links carry the owner's key). Both are with the owner
-  through MOrg, so the testers starting on 5 January never meet a forced update.
+  names the one before it; invite links carry the owner's key). Their records are
+  still to be written (MBudget, next), then go to the owner through MOrg, so the testers starting on 5 January never meet a forced update.
 - **0.9.0 is out** (published 2026-11-20, tagged on 7650d62; methodbudget.com follows it).
   The owner said yes through MOrg: "Yes, tag 0.9.0". It carries the accessibility work, the
   Linux AppImage fix, the Tools panel fix and signed checksums, with the Live changes row
@@ -480,6 +482,7 @@ Where competitors and the pain points (inv "Gaps and pain points", inv 24) say w
 | 3.20 | **The sample budget**: Field Station, an invented feature of about a million dollars made from Method Schedule's schedule of the same production, showing the whole feature set, opened as an untitled copy marked Sample at the first start and from Help > Open Sample (SUITE-STANDARDS.md, section 8). Built (decision 84; docs/APP.md, "The sample budget"): the budget from Method Schedule's days file through `schedule-days --apply` (scripts/make-field-station.py, checked byte for byte in CI); the first-start rule and the copy in method-session's `sample`; Help > Open Sample; shown once at the first start, with no setting (decision 86, per the suite standard); the browser demo and its smoke test on the same file; the pictures retaken from it. Left: a live check in the app; copying the days file again when Method Schedule's PR #29 merges | something real to look at from the first minute | [have] | M | 3.8, 3.19 |
 | 3.21 | **Method Launcher contract**: the suite's launcher can start the app and read its recent files (SUITE-STANDARDS.md, section 2). Built (decision 85; docs/APP.md, "Command-line options"): `method-budget-app --check-for-updates` (as Help > Check for Updates…) and `--open-sample` (as Help > Open Sample, in place of the start window), read at the start, other options skipped; `recent.json` as the suite's array, newest first, `path`, `opened` (RFC 3339, UTC) and our optional `bookmark`, the old shape still read and rewritten. Left: a live check of the flags in the app | one launcher for the whole suite | [have] | S | 3.20 |
 | 3.22 | **Formulas walked without recursion**: a formula may hold 2,048 terms (`MAX_FORMULA_LEN`), and `a + b + c ...` parses into a tree as deep. Built: every walk over a formula keeps its own stack on the heap instead of recursing (crates/method-core/src/expr.rs): evaluating in decimals and in doubles, the names it uses, renaming and substituting, printing, and hand-written clone, compare, debug print and drop (drop takes each node's children out into a list first); the parser reads nesting with a stack too. Same parse, values, errors (the leftmost failing part, as before) and printed text, checked against the old recursive code kept in the tests as a reference; no format change. A test runs every walk over the deepest formulas on a 64 KiB thread, and method-core's debug tests now pass with 64 KiB test threads (they needed more than 1 MiB), so the release test step no longer sets 8 MiB | found by the release rehearsal | [have] | M | 3.21 |
+| 3.23 | **Spreadsheets and CSV through the suite's shared crates** (SUITE-STANDARDS.md section 9, adopted 2026-12-05): move the .xlsx export and import (2.1, 2.2, and the actuals and chart imports that share the readers) from our own ZIP, DEFLATE and XML code onto `craft-xlsx` and `craft-sheet` from `storytold/craft-libs`, pinned by full `rev` to the suite's rev (`531f12d23506401fa773b6e31a12e70d646636eb` today) and moved only with the suite's monthly pin; CSV and tab-delimited onto `craft-csv` once MOrg has copied it into `method-libs`. Tauri app: take only crates with no egui, `craft-host` or `craft-ui` in their tree; `deny.toml` gains craft-libs under `allow-git`, and the crate-age git allowlist gets the rev. Done when our export round-trips through the new code to the same totals, the import tests and fuzz targets pass on it, and the hostile-file limits are kept (checked in the crates or kept in our wrapper). Then our own readers and writers come out. Not urgent | less code of our own to keep; fixes shared with the suite | [missing] | M | 2.1, 2.2 |
 
 Skipped on purpose: accounts and sign-in, cloud sync, a send-to-user inbox, live currency
 rates (no network), vendor template or rate data, other products' native file formats.
