@@ -25,7 +25,9 @@ this page goes ahead without waiting.
 - **0.10.0: the release PR (#163) is merged; not tagged yet (2026-12-05).** The yes given
   before the pause isn't used: three security advisories (cookie, curve25519-dalek, url)
   landed since, so the release commit is redone after their fix, the rehearsal runs on it,
-  and the owner's yes is asked again through MOrg for that commit. It carries decision 103 (signed names, roles tied to keys; history format 5),
+  and the owner's yes is asked again through MOrg for that commit. The rehearsal waits until
+  16 December, when pin-project-lite 0.2.19 is 14 days old (every earlier version was
+  yanked, and the release check takes no age-out exception); MOrg chose that over an override. It carries decision 103 (signed names, roles tied to keys; history format 5),
   the hardened updater (method-update fa7d430, whose administrator hand test has passed), and
   the security review's fixes. Its notes say near the top that everyone who shares a budget
   updates together, since 0.9.0 and older refuse a shared folder at format 5.
