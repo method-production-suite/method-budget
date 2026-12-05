@@ -7,5 +7,6 @@
 # - the owner's override for a named release: start the reason "owner-approved override",
 #   then who approved it, when, and for which release; releases may ship it.
 # Remove a line once the version is 14 days old.
-cookie 0.18.3 security fix RUSTSEC-2026-0594 (private cookie nonces can repeat after fork; through Tauri)
-curve25519-dalek 5.1.0 security fix RUSTSEC-2026-0620 (AVX-512 scalar multiplication; through ed25519-dalek, which signs shared-budget changes)
+cookie 0.18.3  # security fix RUSTSEC-2026-0594 (private cookie nonces can repeat after fork; through Tauri; 14 days old on 2026-12-07, remove the line then)
+curve25519-dalek 5.1.0  # security fix RUSTSEC-2026-0620 (AVX-512 scalar multiplication; through ed25519-dalek, which signs shared-budget changes; 14 days old on 2026-12-13, remove the line then)
+pin-project-lite 0.2.19  # all earlier versions yanked upstream (soundness fixes, no advisory); cannot pin back; 14 days old on 2026-12-16, remove the line then
