@@ -5662,3 +5662,71 @@ answered "Yes, decision 103".
   and invites (decision 97), apart from the key their claims now carry.
 
 Built in the pull request that follows this record. Its tests are listed there.
+
+## 104. Each change names the one before it (proposed 2026-12-05, waiting on the owner)
+
+From the security review's M2 ("cutoffs by number only"). A change is known by its author and
+number (`ChangeId { actor, seq }`), and a change's `deps` say only the last number its author
+had seen from each person. So a removal's cutoff (decision 89; `Removal::cuts`) keeps every
+change of the removed person up to the number the remover had seen, whatever change holds
+that number. The removed person still has their key, and can sign a different change with a
+number the remover had seen. A computer that never got the first one takes the substitute in
+as inside the cutoff. A computer that has both refuses both as a fork (`FORK_SECOND`), so a
+change the remover had accepted drops out there. Computers then disagree about the budget
+until every one of them has seen both. The same gap lets anyone whose key was published sign
+a second change under one of their own numbers after the fact. A fork is caught only where
+both meet, never ruled out.
+
+- **Proposal (a), recommended: changes are chained by hash.** Each signed change gains
+  `prev`: the SHA-256 of its author's previous change as signed (none for number 1). `deps`
+  gains, for each person, the hash of the last change seen from them beside its number. A
+  change whose `prev` doesn't match the change of that number already taken in is a fork, as
+  now. A removal's cutoff and every other bound (roles, signing, invites, cancels) then name
+  exact changes: a change at or below the cutoff's number that isn't on the chain ending in
+  the hash the remover saw is cut. The substitute above is then refused the same way on
+  every computer, whatever arrives first, and the change the remover saw stands.
+  - **History format 6.** Every segment holding a chained change says 6, and so does
+    `budget.json` once one is written. Method Budget 0.10.0 and older refuse the folder as
+    newer than they read, as with formats 2 to 5. So everyone sharing a budget updates
+    together, and the notes say so near the top. Changes from before the chain keep working.
+    The chain starts at each person's first change on the new format, and a cutoff falls back
+    to the number for changes before that.
+  - **Cost:** about 32 bytes per change in `prev` and 32 per person in `deps`. It needs no new
+    crate (`sha2` is already in), and it is about a week of work with the tests (fold order,
+    late arrivals, mixed old and new changes, fuzz).
+- **Option (b): keep numbers only.** No format change and no update for anyone. The
+  substitute stays possible, a removed person can still make an accepted change drop out
+  where both copies meet, and a removal can't be relied on until every computer has seen
+  everything.
+
+**Recommend (a)**, in the release after 0.10.0 and before Budget's testers start on 25
+January, so no tester meets an update that has to be taken together. Not built: it waits on
+the owner, since it is a format change.
+
+## 105. Invite links carry the owner's key (proposed 2026-12-05, waiting on the owner)
+
+From the security review's M3. Someone joining from a link (decision 97) opens the budget in
+their copy of the shared folder, and their computer remembers the first owner key it sees
+there (decision 95). The link doesn't say which key that should be. Anyone who can write to
+the shared folder before the newcomer joins, with a key put in the owner's name (the case
+decision 95 deals with), is then the owner as far as the newcomer's computer is concerned.
+From then on that computer keeps out the real owner's changes.
+
+- **Proposal, recommended: the link carries the owner's key.** The link gains `o=<the owner's
+  public key>` (64 hex characters) beside `b`, `i`, `s` and `f`, written by the inviter's app
+  from the key it has remembered for the owner. On joining, the newcomer's computer remembers
+  that key as the owner's before reading the folder. If the folder's owner key is a different
+  one, it refuses to join and says so in words: "This budget's owner isn't the one the link
+  names. Ask whoever sent it." Trust the New Key… (decision 95) stays the way to accept an
+  owner who really moved.
+  - **No forced update.** The link stays version 1: every reader since 0.8.0 skips parameters
+    it doesn't know, so an older app reads a new link and joins as today, just without the
+    check. The shared log's format doesn't change. A link without `o` (made by 0.10.0 or
+    older) joins as today.
+  - **Cost:** about 64 more characters in the link and a few days of work with the tests (a
+    link naming another key, a link without one, an owner who has since moved keys).
+- **Option: leave links as they are.** A newcomer stays open to a planted owner key until
+  someone checks it. The Confirm key… codes of decision 103 already cover members, and could
+  be extended to the owner, but only by a call between people.
+
+**Recommend the proposal**, in the same release as 104. Not built: it waits on the owner.
