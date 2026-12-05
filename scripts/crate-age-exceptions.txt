@@ -7,3 +7,5 @@
 # - the owner's override for a named release: start the reason "owner-approved override",
 #   then who approved it, when, and for which release; releases may ship it.
 # Remove a line once the version is 14 days old.
+cookie 0.18.3 security fix RUSTSEC-2026-0594 (private cookie nonces can repeat after fork; through Tauri)
+curve25519-dalek 5.1.0 security fix RUSTSEC-2026-0620 (AVX-512 scalar multiplication; through ed25519-dalek, which signs shared-budget changes)
