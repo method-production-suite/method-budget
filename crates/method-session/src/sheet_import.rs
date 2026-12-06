@@ -148,6 +148,10 @@ pub struct Request {
     /// `"new"` for a new tab, else the budget itself.
     #[serde(default)]
     pub target: String,
+    /// Add the lines although the sheet looks like one that is in the
+    /// budget already ([`RepeatsDto::again`]); without it they are refused.
+    #[serde(default)]
+    pub again: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -229,6 +233,16 @@ pub struct ReconciliationDto {
     pub first: Vec<MismatchDto>,
 }
 
+/// How many of the lines are in the budget already (`merge::Repeats`).
+#[derive(Debug, Serialize)]
+pub struct RepeatsDto {
+    pub lines: usize,
+    pub of: usize,
+    /// The sheet looks like one that is in the budget already: importing it
+    /// would count its lines twice, and needs [`Request::again`].
+    pub again: bool,
+}
+
 /// What `sheet_import_preview` returns.
 #[derive(Debug, Serialize)]
 pub struct PreviewDto {
@@ -259,6 +273,7 @@ pub struct PreviewDto {
     pub grand_total_before: Option<Cents>,
     pub grand_total_after: Option<Cents>,
     pub calc_error: Option<String>,
+    pub repeats: RepeatsDto,
     pub truncated: bool,
 }
 
@@ -570,6 +585,11 @@ pub fn preview_dto(b: &Budget, book: &Book, req: &Request) -> Result<PreviewDto,
         grand_total_before: p.grand_total_before,
         grand_total_after: p.grand_total_after,
         calc_error: p.calc_error,
+        repeats: RepeatsDto {
+            lines: p.repeats.lines,
+            of: p.repeats.of,
+            again: p.repeats.again,
+        },
         truncated: t.truncated,
     })
 }
@@ -625,9 +645,17 @@ pub fn message(plan: &Plan, applied: &merge::Applied) -> String {
 }
 
 /// Imports `req` from `book` into the budget in `s`, as one undo step.
+/// Refused when the sheet looks like one that is in the budget already,
+/// unless `req` says to add it again.
 pub fn import_into(s: &mut Session, book: &Book, req: &Request) -> Result<String, String> {
     let (t, m) = resolve(book, req)?;
     let o = options(req)?;
+    if !req.again {
+        let r = merge::preview(s.budget(), t, &m, &o).repeats;
+        if r.again {
+            return Err(msg("engine.import.again", &[("count", &r.lines)]));
+        }
+    }
     let (plan, applied) = s.edit(word("engine.undo.import_lines"), |b| {
         merge::import(b, t, &m, &o)
     })?;
@@ -848,6 +876,49 @@ mod tests {
         assert!(s.undo());
         assert_eq!(s.budget(), &before);
         assert!(!s.can_undo());
+    }
+
+    /// A budget's own export brought back would count every line twice: the
+    /// preview says so, and importing it takes saying so.
+    #[test]
+    fn a_sheet_already_in_the_budget_is_not_added_again_unasked() {
+        use method_format::export::{self, xlsx};
+        let mut s = Session::new();
+        let before = s.budget().clone();
+        let r = recalc(&before, &RecalcOptions::default()).unwrap();
+        let bytes = xlsx::write(&export::workbook(&before, &r).unwrap()).unwrap();
+        let book = read_book("Film.xlsx", &bytes).unwrap();
+        let req = |target: &str, again| Request {
+            sheet: best_sheet(&book),
+            detect_header: true,
+            guess: true,
+            target: target.into(),
+            again,
+            ..Request::default()
+        };
+        let pv = preview_dto(&before, &book, &req("", false)).unwrap();
+        assert!(pv.repeats.again);
+        assert_eq!(pv.repeats.lines, pv.repeats.of);
+        // The check against the sheet's totals has no way to tell.
+        assert_eq!(pv.reconciliation.unwrap().mismatched, 0);
+        let e = import_into(&mut s, &book, &req("", false)).unwrap_err();
+        assert!(e.contains("count twice"), "{e}");
+        assert_eq!(s.budget(), &before);
+        assert!(!s.is_dirty() && !s.can_undo());
+        // Asked for, it is an import like any other.
+        import_into(&mut s, &book, &req("", true)).unwrap();
+        let after = recalc(s.budget(), &RecalcOptions::default()).unwrap();
+        assert_eq!(after.atl_btl, 2 * r.atl_btl);
+        assert!(s.undo());
+        assert_eq!(s.budget(), &before);
+        // A new tab starts with no lines, so there are none to add again.
+        assert!(
+            !preview_dto(&before, &book, &req("new", false))
+                .unwrap()
+                .repeats
+                .again
+        );
+        import_new(&before, &book, &req("new", false)).unwrap();
     }
 
     #[test]

@@ -515,13 +515,15 @@ and detail) as `html`, `txt`, `pdf` or `report_csv`, exactly as `method-budget e
 report` make them. `out` must have the format's extension; files that exist are replaced
 only with `overwrite`. `date` fixes the printed date for output that must not change.
 
-**`import_sheet`** `{sheet, out, into?, mapping?, title?, currency?, overwrite?, dry_run?}`:
+**`import_sheet`** `{sheet, out, into?, mapping?, title?, currency?, overwrite?, again?, dry_run?}`:
 a spreadsheet's rows as detail lines, with the app's importer and limits (decision 36), as
 `method-budget import`. `mapping` is the same object as `method-budget import --mapping` (`sheet`,
 `header_row`, `columns`, `create_accounts`, `create_setup`, `default_account`). With
 `into`, the lines go into a copy of that budget, or into the budget itself (as an undoable
 change) when `out` is the same file. Returns the lines added, what was created, skipped rows
-and warnings (the first 20), the sheet-versus-budget reconciliation and the totals.
+and warnings (the first 20), the sheet-versus-budget reconciliation and the totals. It only
+adds lines: a sheet whose lines are in the `into` budget already would count them twice, and is
+refused unless `again` is true (`already_here` counts them).
 
 ```json
 {"name": "import_sheet", "arguments": {"sheet": "camera.xlsx", "into": "film.mthd",

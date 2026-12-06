@@ -354,6 +354,12 @@ pub fn signature(t: &Table, header_row: Option<usize>) -> String {
         .join("|")
 }
 
+/// The column of our own export's Row IDs, if the sheet has one.
+pub fn row_id_column(t: &Table, header_row: Option<usize>) -> Option<usize> {
+    let id = norm("Row ID");
+    titles(t, header_row).iter().position(|s| norm(s) == id)
+}
+
 /// The mapping the titles suggest: each field to the column whose title
 /// names it best, each column used once (strongest matches first, then the
 /// leftmost column).

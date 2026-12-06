@@ -685,6 +685,54 @@ async function main() {
     }
     console.log('web-smoke: the live changes notice says what they send and sends nothing');
 
+    // 4y. A sheet that is in the budget already (decisions.md, entry 107):
+    // Import Spreadsheet says its lines would count twice, and Import stays
+    // off until that is ticked. The sheet is the sample's own lines as
+    // another program might save them, with no Row IDs (one is a line the
+    // budget leaves out of its total, so it comes to nothing there).
+    {
+      const own = JSON.parse(readFileSync(SAMPLE, 'utf8')).budget;
+      const lines = own.topsheet
+        .flatMap((r) => r.accounts || [])
+        .flatMap((a) => a.details.map((d) => [a.code, d.description, d.amount, d.rate]))
+        .filter(([, what, amount, rate]) => what && /^[\d.]+$/.test(amount) && /^[\d.]+$/.test(rate));
+      if (lines.length < 10) fail(`the sample has too few plain lines for this check (${lines.length})`);
+      const csv = [['Account', 'Description', 'Qty', 'Price'], ...lines].map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+      await send('Page.navigate', { url: `http://127.0.0.1:${port}/?open=${SAMPLE_PATH.slice(1)}` });
+      await until('the sample budget again', `document.title.startsWith('smoke-sample.mthd') && document.body.innerText.includes('Story and screenplay')`);
+      const start = await until('its grand total', `(${GRAND}) || null`);
+      await evaluate(`(async () => {
+        const m = await import('./js/sheetimport.js');
+        const invoke = (cmd, args) => window.__METHOD_WEB__.invoke('main', cmd, args);
+        const picked = await invoke('sheet_import_pick', { file: { name: 'again.csv', bytes: ${JSON.stringify(Buffer.from(csv).toString('base64'))} } });
+        m.showDialog({ invoke, apply() {}, toast() {}, focus() {}, account: () => '' }, picked);
+      })()`);
+      const DIALOG = `document.querySelector('.si-dialog')`;
+      const AGAIN = `(() => {
+        const d = ${DIALOG};
+        const w = d && d.querySelector('.si-again');
+        const ok = d && d.querySelector('.modal-actions .btn-primary');
+        return w && { shown: !w.hidden && w.getBoundingClientRect().height > 0, text: w.textContent, off: ok.disabled, focus: document.activeElement.textContent, green: Boolean(d.querySelector('.si-ok')) };
+      })()`;
+      const warned = await until('the warning', `(() => { const a = ${AGAIN}; return a && a.shown ? a : null; })()`, 10_000);
+      for (const want of [`of the ${lines.length} lines`, 'already in this budget', 'count twice', (start / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })]) {
+        if (!warned.text.includes(want)) fail(`the warning doesn't say "${want}": ${warned.text}`);
+      }
+      if (!warned.off || warned.focus !== 'Cancel' || warned.green) fail(`the warning: ${JSON.stringify(warned)}`);
+      const tick = `document.getElementById('si-again').click()`;
+      await evaluate(tick);
+      if ((await evaluate(AGAIN)).off) fail('ticking the box does not let Import go ahead');
+      await evaluate(tick);
+      if (!(await evaluate(AGAIN)).off) fail('unticking the box does not stop Import');
+      // Into a new tab there is nothing to add again.
+      await evaluate(`${DIALOG}.querySelector('input[name=si-target][value=new]').click()`);
+      await until('no warning for a new tab', `(() => { const a = ${AGAIN}; return a && !a.shown && !a.off; })()`, 10_000);
+      await evaluate(`[...${DIALOG}.querySelectorAll('.modal-actions button')].find((b) => b.textContent === 'Cancel').click()`);
+      await until('the dialog closed', `!${DIALOG}`, 5_000);
+      if ((await evaluate(GRAND)) !== start) fail('the total moved');
+      console.log(`web-smoke: a sheet that is in the budget already says so (${lines.length} lines), and isn't added unasked`);
+    }
+
     // 5. Nothing went wrong on the way.
     await new Promise((r) => setTimeout(r, 300));
     if (problems.length) fail(`the page reported problems:\n  ${problems.join('\n  ')}`);

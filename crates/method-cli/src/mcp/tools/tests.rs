@@ -1488,6 +1488,24 @@ fn export_and_import() {
         13
     );
     err_contains(f.tool("import_sheet", json!({"sheet": "camera.csv", "into": "film.mthd", "out": "imported.mthd", "mapping": mapping})), "already exists");
+    // The budget's own export: its lines would count twice.
+    let own = json!({"sheet": "film.xlsx", "into": "film.mthd", "out": "film.mthd"});
+    let before = std::fs::read(f.path("film.mthd")).unwrap();
+    err_contains(f.tool("import_sheet", own.clone()), "count twice");
+    let with = |k: &str| {
+        let mut a = own.clone();
+        a[k] = json!(true);
+        a
+    };
+    let dry = f.tool("import_sheet", with("dry_run")).unwrap();
+    assert_eq!(dry["already_here"]["again"], true);
+    assert_eq!(std::fs::read(f.path("film.mthd")).unwrap(), before);
+    f.tool("import_sheet", with("again")).unwrap();
+    assert_eq!(
+        f.tool("budget_info", json!({"path": "film.mthd"})).unwrap()["counts"]["lines"],
+        26
+    );
+    f.tool("undo", json!({"path": "film.mthd"})).unwrap();
     err_contains(
         f.tool(
             "import_sheet",
