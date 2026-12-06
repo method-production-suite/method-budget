@@ -287,3 +287,186 @@ fn importing_twice_doubles_the_lines_not_the_setup() {
     // Every row id is still unique (recalc refuses duplicates).
     recalc(&twice, &RecalcOptions::default()).unwrap();
 }
+
+// ---------------------------------------------------------------------------
+// A sheet that is in the budget already
+
+/// What importing `t` (columns guessed) into `b` would repeat.
+fn repeats(b: &Budget, t: &Table) -> merge::Repeats {
+    let header = method_format::import::mapping::detect_header(t);
+    let m = Mapping {
+        header_row: header,
+        columns: guess(t, header),
+    };
+    merge::preview(b, t, &m, &Options::default()).repeats
+}
+
+/// The sample film: lines, adjustments, formulas, fringes.
+fn field_station() -> Budget {
+    method_format::from_str(include_str!(
+        "../../../fixtures/field-station/field-station.mthd"
+    ))
+    .unwrap()
+}
+
+fn detail_csv(b: &Budget) -> Vec<Vec<String>> {
+    let r = recalc(b, &RecalcOptions::default()).unwrap();
+    let wb = workbook(b, &r).unwrap();
+    let bytes = csv::write(wb.sheet("Detail").unwrap(), csv::Delimiter::Comma, false);
+    let t = &read_file(&bytes, "d.csv").unwrap().tables[0];
+    (0..t.rows.len())
+        .map(|r| {
+            (0..t.width())
+                .map(|c| t.cell(r, c).text().to_string())
+                .collect()
+        })
+        .collect()
+}
+
+/// `rows` as another program might save them.
+fn saved_again(rows: &[Vec<String>]) -> Table {
+    let quote = |s: &String| format!("\"{}\"", s.replace('"', "\"\""));
+    let text: String = rows
+        .iter()
+        .map(|r| r.iter().map(quote).collect::<Vec<_>>().join(",") + "\r\n")
+        .collect();
+    read_file(text.as_bytes(), "again.csv")
+        .unwrap()
+        .tables
+        .remove(0)
+}
+
+fn column(rows: &[Vec<String>], title: &str) -> usize {
+    rows[0].iter().position(|t| t == title).unwrap()
+}
+
+#[test]
+fn a_budgets_own_export_is_known_however_it_is_saved() {
+    let b = field_station();
+    let r = recalc(&b, &RecalcOptions::default()).unwrap();
+    let wb = workbook(&b, &r).unwrap();
+    let detail = wb.sheet("Detail").unwrap();
+    let known = |t: &Table, how: &str| {
+        let r = repeats(&b, t);
+        assert!(r.again, "{how}: {r:?}");
+        assert!(r.lines * 10 >= r.of * 9, "{how}: {r:?}");
+    };
+    for (bytes, name) in [
+        (xlsx::write(&wb).unwrap(), "x.xlsx"),
+        (csv::write(detail, csv::Delimiter::Comma, true), "x.csv"),
+        (csv::write(detail, csv::Delimiter::Tab, false), "x.txt"),
+    ] {
+        let book = read_file(&bytes, name).unwrap();
+        let t = book.tables.iter().find(|t| t.name == "Detail");
+        known(t.unwrap_or(&book.tables[0]), name);
+    }
+
+    let rows = detail_csv(&b);
+    let (id, what, rate, amount) = (
+        column(&rows, "Row ID"),
+        column(&rows, "Description"),
+        column(&rows, "Rate"),
+        column(&rows, "Amount"),
+    );
+    let with = |f: &dyn Fn(usize, &mut Vec<String>)| {
+        let mut rows = rows.clone();
+        for (i, r) in rows.iter_mut().enumerate() {
+            f(i, r);
+        }
+        saved_again(&rows)
+    };
+    known(&with(&|_, _| {}), "saved again");
+    known(&with(&|_, r| drop(r.remove(id))), "no Row IDs");
+    known(
+        &with(&|i, r| {
+            if i > 0 {
+                r[id] += ".0";
+                r[what] = format!("  {} ", r[what].to_uppercase());
+            }
+        }),
+        "ids as decimals, descriptions respaced",
+    );
+    known(
+        &with(&|i, r| {
+            if i > 0 {
+                r[rate] = "7".into();
+                r[amount] = "2".into();
+            }
+            r.remove(id);
+        }),
+        "figures changed, no Row IDs",
+    );
+    known(
+        &with(&|i, r| {
+            if i > 0 {
+                r[what] = format!("Reworded {i}");
+            }
+        }),
+        "descriptions changed",
+    );
+    // The columns an older version's export lacked: Fringe Range was the last added.
+    known(&with(&|_, r| drop(r.pop())), "an older export");
+    // Part of it: one department, sent back.
+    let mut part: Vec<Vec<String>> = rows[..1].to_vec();
+    part.extend(rows[1..].iter().filter(|r| r[0] == "10").cloned());
+    assert!(part.len() > 1 && part.len() < 8);
+    known(&saved_again(&part), "one category");
+    // Half new lines, half old.
+    let half = with(&|i, r| {
+        if i % 2 == 1 {
+            r[what] = format!("New {i}");
+            r[id] = String::new();
+        }
+    });
+    let r = repeats(&b, &half);
+    assert!(r.again && r.lines < r.of, "{r:?}");
+}
+
+#[test]
+fn new_lines_are_not_taken_for_old_ones() {
+    let b = field_station();
+    // A department's list, not in the budget yet.
+    let camera = include_bytes!("../../../fixtures/field-station/camera-department.csv");
+    let t = &read_file(camera, "camera-department.csv").unwrap().tables[0];
+    let r = repeats(&b, t);
+    assert!(r.of > 0 && !r.again, "{r:?}");
+    // The same chart with no lines (a new tab).
+    let rows = detail_csv(&b);
+    let mut empty = b.clone();
+    for a in empty.categories_mut().flat_map(|c| &mut c.accounts) {
+        a.details.clear();
+    }
+    assert_eq!(repeats(&empty, &saved_again(&rows)).lines, 0);
+    // A template's empty lines, there to be filled, with the same names.
+    let mut blank = b.clone();
+    for d in blank
+        .categories_mut()
+        .flat_map(|c| &mut c.accounts)
+        .flat_map(|a| &mut a.details)
+    {
+        d.rate = "0".into();
+    }
+    let r = repeats(&blank, &saved_again(&rows));
+    assert!(!r.again, "{r:?}");
+    // A line or two that happen to share a name, from a sheet of no Row IDs.
+    let id = column(&rows, "Row ID");
+    let two: Vec<Vec<String>> = rows[..3]
+        .iter()
+        .map(|r| {
+            let mut r = r.clone();
+            r.remove(id);
+            r
+        })
+        .collect();
+    assert!(!repeats(&b, &saved_again(&two)).again);
+    // Another budget's export: its Row IDs are no sign, nor its names
+    // under other accounts.
+    let what = column(&rows, "Description");
+    let mut other = rows.clone();
+    for (i, r) in other.iter_mut().enumerate().skip(1) {
+        r[what] = format!("Another film {i}");
+        r[id] = (100_000 + i).to_string();
+    }
+    let r = repeats(&b, &saved_again(&other));
+    assert!(!r.again && r.lines == 0, "{r:?}");
+}

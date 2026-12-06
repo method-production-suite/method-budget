@@ -132,7 +132,10 @@ pub fn tools() -> Vec<Tool> {
                 is the same JSON as method-budget import --mapping: {sheet, header_row, columns: {field: \
                 column letter or number}, create_accounts, create_setup, default_account}; \
                 without it the header row is found and columns guessed. Writes out (a new file \
-                unless overwrite, or the into budget itself as an undoable change) unless dry_run.",
+                unless overwrite, or the into budget itself as an undoable change) unless dry_run. \
+                It only adds lines, never updates them: a sheet whose lines are in the into \
+                budget already (its own export, say) would count them twice, and is refused \
+                unless again is true.",
             mutating: true,
             destructive: false,
             schema: || {
@@ -179,6 +182,7 @@ pub fn tools() -> Vec<Tool> {
                         ("title", s::text("Title of a new budget (or a new title).")),
                         ("currency", s::name("Base currency of a new budget (default USD).")),
                         ("overwrite", s::boolean("Replace out if it exists (another file than into).")),
+                        ("again", s::boolean("Add lines that are in the budget already, so they count twice. Ask the user first.")),
                         ("dry_run", s::boolean("Only report what would be imported.")),
                     ],
                     &["sheet", "out"],
@@ -691,6 +695,17 @@ fn import_sheet(ctx: &mut Ctx, a: &Args) -> ToolResult {
         b.title = t.trim().to_string();
     }
     let preview = imp::preview(&b, table, &m, &mapping.options);
+    let repeats = preview.repeats;
+    let again = format!(
+        "{} of the {} lines on this sheet are already in the budget; importing adds them again, \
+         so they count twice",
+        repeats.lines, repeats.of
+    );
+    if repeats.again && !a.bool("dry_run") && !a.bool("again") {
+        return Err(ToolError::refused(format!(
+            "{sheet_shown}: {again}. Nothing was written. Pass again: true only if the user wants that"
+        )));
+    }
     let (plan, applied) = imp::import(&mut b, table, &m, &mapping.options).map_err(|e| {
         let mut msg = format!("{sheet_shown}: {e}");
         for n in preview.plan.skipped.iter().take(5) {
@@ -744,7 +759,7 @@ fn import_sheet(ctx: &mut Ctx, a: &Args) -> ToolResult {
             "first": rec.first.iter().take(20).map(|mm| json!({"row": mm.row, "account": mm.account, "description": mm.description, "sheet_cents": mm.sheet, "computed_cents": mm.computed})).collect::<Vec<_>>(),
         })
     });
-    let summary = format!(
+    let mut summary = format!(
         "{} {} line(s) from sheet {} of {sheet_shown} into {} account(s){}; grand total {}.",
         if dry { "Would import" } else { "Imported" },
         applied.row_ids.len(),
@@ -757,6 +772,9 @@ fn import_sheet(ctx: &mut Ctx, a: &Args) -> ToolResult {
         },
         money(r.grand_total)
     );
+    if repeats.again {
+        summary.push_str(&format!(" Warning: {again}."));
+    }
     Ok(ToolOut {
         summary,
         data: json!({
@@ -770,6 +788,7 @@ fn import_sheet(ctx: &mut Ctx, a: &Args) -> ToolResult {
             "skipped": notes(&plan.skipped),
             "warnings": notes(&plan.warnings),
             "reconciliation": reconciliation,
+            "already_here": {"lines": repeats.lines, "of": repeats.of, "again": repeats.again},
             "totals": headline(&r),
         }),
     })

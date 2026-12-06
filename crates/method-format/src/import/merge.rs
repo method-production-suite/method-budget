@@ -54,7 +54,7 @@ use method_core::{
     Note, RecalcOptions, RowId, RowKind, SetupKind, TopsheetRow, UnitDef, MAX_NOTE_CHARS,
 };
 
-use super::mapping::{cell_list, cell_money, cell_number, Field, Mapping};
+use super::mapping::{self, cell_list, cell_money, cell_number, Field, Mapping};
 use super::{Table, Value};
 
 /// Choices beyond the mapping.
@@ -845,6 +845,124 @@ pub struct Reconciliation {
     pub first: Vec<Mismatch>,
 }
 
+/// How many of the lines an import would add are in the budget already: a
+/// budget's own export brought back, or a sheet imported twice. An import
+/// only ever adds lines, so every one of these would count twice. (The
+/// reconciliation can't tell: it compares each line with the sheet, and a
+/// line added twice agrees with the sheet both times.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Repeats {
+    /// Lines to be added that are there already.
+    pub lines: usize,
+    /// Lines to be added in all, leaving out those that come to nothing.
+    pub of: usize,
+    /// Whether the sheet looks like one that is in the budget already:
+    /// ask before adding it.
+    pub again: bool,
+}
+
+/// With no Row ID to go by, fewer lines than this are no sign of anything:
+/// an account may well have two lines with one description.
+const REPEATS_MIN: usize = 3;
+
+/// `s` for telling whether two descriptions are the same: letters and
+/// digits only, in lower case, so a program that tidies spaces or quotes
+/// changes nothing.
+fn described(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Which of `plan`'s lines (`totals`: what each comes to) are in `b` (`now`:
+/// its report) already. A line is there when the same account has a line of
+/// the same description, or with the Row ID an export gave it, or, with no
+/// description, one that comes to the same; each line of the budget is found
+/// once. Lines that come to nothing don't count on either side: a
+/// template's empty lines are there to be filled.
+fn repeats(
+    b: &Budget,
+    now: Option<&method_core::Report>,
+    plan: &Plan,
+    totals: &[Option<Cents>],
+    t: &Table,
+    m: &Mapping,
+) -> Repeats {
+    struct Here {
+        id: RowId,
+        what: String,
+        total: Option<Cents>,
+        found: bool,
+    }
+    let costed: HashMap<RowId, Cents> = now
+        .iter()
+        .flat_map(|r| &r.categories)
+        .flat_map(|c| &c.accounts)
+        .flat_map(|a| &a.rows)
+        .map(|r| (r.id, r.total))
+        .collect();
+    let mut here: HashMap<&str, Vec<Here>> = HashMap::new();
+    for a in b.categories().flat_map(|c| &c.accounts) {
+        let lines = here.entry(a.code.as_str()).or_default();
+        for d in a.details.iter().filter(|d| d.kind.is_costed()) {
+            let total = costed.get(&d.id).copied();
+            if total != Some(0) {
+                lines.push(Here {
+                    id: d.id,
+                    what: described(&d.description),
+                    total,
+                    found: false,
+                });
+            }
+        }
+    }
+    let id_column = mapping::row_id_column(t, m.header_row);
+    let mut out = Repeats::default();
+    let mut by_id = 0;
+    for (line, total) in plan.lines.iter().zip(totals) {
+        if !line.detail.kind.is_costed() || *total == Some(0) {
+            continue;
+        }
+        out.of += 1;
+        let Some(lines) = here.get_mut(line.account.as_str()) else {
+            continue;
+        };
+        let id = id_column.and_then(|c| row_id(t.cell(line.row - 1, c)));
+        let what = described(&line.detail.description);
+        let place = lines
+            .iter()
+            .position(|h| !h.found && Some(h.id) == id)
+            .inspect(|_| by_id += 1)
+            .or_else(|| {
+                lines.iter().position(|h| {
+                    !h.found
+                        && h.what == what
+                        && (!what.is_empty() || (h.total.is_some() && h.total == *total))
+                })
+            });
+        if let Some(i) = place {
+            lines[i].found = true;
+            out.lines += 1;
+        }
+    }
+    let enough = out.lines >= REPEATS_MIN || by_id > 0;
+    out.again = enough && out.lines * 2 >= out.of;
+    out
+}
+
+/// A Row ID as an export wrote it, or as another program saved it again
+/// (`12`, `12.0`, `"12"`).
+fn row_id(v: &Value) -> Option<RowId> {
+    let s = v.text().trim();
+    let whole = match s.split_once('.') {
+        Some((whole, zeros)) if zeros.bytes().all(|b| b == b'0') => whole,
+        Some(_) => return None,
+        None => s,
+    };
+    whole.parse().ok()
+}
+
 /// How many differing lines a reconciliation lists.
 pub const MISMATCHES_LISTED: usize = 50;
 
@@ -861,6 +979,8 @@ pub struct Preview {
     pub grand_total_after: Option<Cents>,
     /// Why the totals couldn't be worked out, if they couldn't.
     pub calc_error: Option<String>,
+    /// How many of the lines are in the budget already.
+    pub repeats: Repeats,
 }
 
 /// Plans the import, applies it to a copy of `b` and recalculates, for the
@@ -868,10 +988,9 @@ pub struct Preview {
 /// total before and after.
 pub fn preview(b: &Budget, t: &Table, m: &Mapping, o: &Options) -> Preview {
     let plan = plan(b, t, m, o);
+    let now = method_core::recalc(b, &RecalcOptions::default()).ok();
     let mut out = Preview {
-        grand_total_before: method_core::recalc(b, &RecalcOptions::default())
-            .ok()
-            .map(|r| r.grand_total),
+        grand_total_before: now.as_ref().map(|r| r.grand_total),
         ..Preview::default()
     };
     let mut copy = b.clone();
@@ -880,6 +999,7 @@ pub fn preview(b: &Budget, t: &Table, m: &Mapping, o: &Options) -> Preview {
         Err(e) => {
             out.calc_error = Some(e);
             out.totals = vec![None; plan.lines.len()];
+            out.repeats = repeats(b, now.as_ref(), &plan, &out.totals, t, m);
             out.plan = plan;
             return out;
         }
@@ -936,6 +1056,7 @@ pub fn preview(b: &Budget, t: &Table, m: &Mapping, o: &Options) -> Preview {
             out.totals = vec![None; plan.lines.len()];
         }
     }
+    out.repeats = repeats(b, now.as_ref(), &plan, &out.totals, t, m);
     out.plan = plan;
     out
 }

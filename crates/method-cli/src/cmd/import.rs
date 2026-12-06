@@ -11,7 +11,7 @@ use crate::cli::{load, money, save, CliError, Flags, Outcome};
 
 pub const USAGE: &str =
     "  method-budget import <sheet.xlsx|.csv|.txt> -o <out.mthd> [--mapping <mapping.json>]
-                [--into <budget.mthd>] [--title TEXT] [--currency CODE] [--force] [--dry-run]
+                [--into <budget.mthd>] [--title TEXT] [--currency CODE] [--again] [--force] [--dry-run]
       Add a sheet's rows to a budget as detail lines. --mapping names the
       sheet, header row and columns (docs/CLI.md); without it the header row is
       found and every column guessed from its title. --into imports into a
@@ -19,6 +19,8 @@ pub const USAGE: &str =
       without it the lines go into a new empty budget (use create_accounts in
       the mapping). Writes -o atomically; an existing -o is refused unless it
       is the --into budget or --force is given. --dry-run writes nothing.
+      A sheet whose lines are in the --into budget already is refused, since
+      they would count twice, unless --again is given.
 ";
 
 /// How many skipped rows, warnings and mismatches are listed.
@@ -28,7 +30,7 @@ pub fn run(args: &[String]) -> Outcome {
     let f = Flags::parse(
         args,
         &["--out|-o", "--mapping", "--into", "--title", "--currency"],
-        &["--force", "--dry-run"],
+        &["--again", "--force", "--dry-run"],
         USAGE,
     )?;
     let sheet_path = &f.exactly(1, "the spreadsheet file", USAGE)?[0];
@@ -83,6 +85,22 @@ pub fn run(args: &[String]) -> Outcome {
     }
 
     let preview = merge::preview(&b, table, &m, &mapping.options);
+    let repeats = preview.repeats;
+    let again = format!(
+        "{} of the {} lines on this sheet are already in the budget; importing adds them \
+         again, so they count twice{}",
+        repeats.lines,
+        repeats.of,
+        match (preview.grand_total_before, preview.grand_total_after) {
+            (Some(x), Some(y)) => format!(" (grand total {} now, {} after)", money(x), money(y)),
+            _ => String::new(),
+        }
+    );
+    if repeats.again && !dry_run && !f.has("--again") {
+        return Err(CliError::failed(format!(
+            "{sheet_path}: {again}. Nothing was written; pass --again to add them anyway"
+        )));
+    }
     let (plan, applied) = merge::import(&mut b, table, &m, &mapping.options).map_err(|e| {
         let mut msg = format!("{sheet_path}: {e}");
         for n in preview.plan.skipped.iter().take(5) {
@@ -151,6 +169,9 @@ pub fn run(args: &[String]) -> Outcome {
                 money(mm.computed)
             );
         }
+    }
+    if repeats.again {
+        let _ = writeln!(report, "WARNING: {again}");
     }
     let _ = writeln!(report, "grand total {}", money(r.grand_total));
     if dry_run {

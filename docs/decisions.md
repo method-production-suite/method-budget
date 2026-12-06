@@ -5730,3 +5730,23 @@ From then on that computer keeps out the real owner's changes.
   be extended to the owner, but only by a call between people.
 
 **Recommend the proposal**, in the same release as 104. Not built: it waits on the owner.
+
+## 107. A sheet that is in the budget already is never added unasked (2026-12-06)
+
+Import Spreadsheet adds lines (decision 36); it can't change the ones already here. So bringing a
+budget's own export back doubled it, and nothing said so: the check against the sheet's totals
+compares each line with the sheet, and a line added twice agrees with the sheet both times.
+
+- **The lines decide, not the file.** A line is here already when its account has one of the
+  same description, or with the Row ID an export gave it; with no description, one that comes
+  to the same. So an older version's export is known, and one another program saved again,
+  with figures changed or columns gone. Lines that come to nothing don't count, on either
+  side: a template's empty lines are there to be filled.
+- **Half is enough to ask.** When at least half the sheet's lines are here, and at least three
+  of them (one, with a Row ID), the dialog says how many and what the grand total would
+  become, and Import is off until **Add them again** is ticked. Cancel has the focus. An
+  ordinary department list with a name or two in common imports as before.
+- **The engine refuses, not only the dialog.** The page must say `again`; the command line
+  takes `--again` (`--force` is about replacing a file, and doesn't count), and the MCP tool
+  `again: true`. A script that imports one sheet into one budget twice now has to say so.
+- **Later**: updating the lines a sheet came from, after a review of every change.
