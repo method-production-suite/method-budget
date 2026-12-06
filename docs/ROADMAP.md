@@ -223,6 +223,11 @@ the screen-reader check.
       says "Checking for updates…", then the answer. Open a budget and quit: the data
       folder's `recent.json` is a list with `path` and `opened` for it.
 
+- [ ] **The Replace question** (#177; on the next build; about a minute, before 0.10.0): open the
+      Field Station sample, export it as CSV to the Desktop, then export it again under the
+      same name. The question should appear at once, in the app's own window, with Cancel
+      focused. Press Enter: it closes and the files keep their earlier times. If it takes
+      five seconds and comes as a system dialog, the page isn't hearing it: hold the release.
 - [ ] **A category or account in its own tab** (D106; on the next build; about two minutes): open
       the Field Station sample, right-click a category, Open in new tab; middle-click an
       account (it opens behind). Change a figure in one tab and look at it in another, then
