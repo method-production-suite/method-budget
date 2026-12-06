@@ -24,9 +24,6 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::menu::{CheckMenuItem, IsMenuItem, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
-use tauri_plugin_dialog::{
-    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
-};
 
 use crate::app::{finish, window_title, AppState, DocId};
 use crate::docs::{Docs, TabInfo};
@@ -1215,22 +1212,11 @@ pub fn confirm_overwrite<R: Runtime>(
         }
         s.display_name()
     };
-    let replace = crate::i18n::tr("dialog.replace");
-    let choice = window
-        .dialog()
-        .message(crate::i18n::tr_with(
-            "dialog.recovered_save",
-            &[("name", &name)],
-        ))
-        .title(crate::i18n::tr("dialog.recovered_save_title"))
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            crate::i18n::tr("dialog.cancel"),
-            replace.clone(),
-        ))
-        .parent(window)
-        .blocking_show_with_result();
-    choice == MessageDialogResult::Custom(replace)
+    crate::replace::ask(
+        window,
+        crate::i18n::tr("dialog.recovered_save_title"),
+        crate::i18n::tr_with("dialog.recovered_save", &[("name", &name)]),
+    )
 }
 
 #[cfg(test)]
