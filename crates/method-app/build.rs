@@ -327,6 +327,7 @@ const COMMANDS: &[&str] = &[
     // Updates, release notes and What's New (src/updater.rs)
     "update_status",
     "update_restart",
+    "update_download",
     "whats_new",
     "release_notes",
     // Help > Licenses and Notices (src/help.rs)

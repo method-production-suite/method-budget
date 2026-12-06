@@ -6,8 +6,8 @@
 //! (method-production-suite/method-libs): the manifest, the download and its
 //! minisign signature, the host rule, the Mac bundle swap, the settings file
 //! and the state machine. This file keeps Method Budget's window side: the
-//! page has four narrow commands of ours (`update_status`, `update_restart`,
-//! `whats_new`, `release_notes`) and hears `update-status` events; Help >
+//! page has five narrow commands of ours (`update_status`, `update_restart`,
+//! `update_download`, `whats_new`, `release_notes`) and hears `update-status` events; Help >
 //! Check for Updates and the Check for Updates Automatically switch are
 //! answered here.
 //!
@@ -23,11 +23,16 @@
 //!   shows a quiet "Update ready: Restart to update".
 //! - Nothing interrupts: an automatic check that fails says nothing. Only a
 //!   check the user asked for (Help > Check for Updates) answers, in the same
-//!   quiet place: up to date, or "Couldn't check for updates". A computer
-//!   the manifest has no build for (anything but a Mac; an Intel Mac reading
-//!   a manifest from 0.3 to 0.5, which were Apple silicon only) answers
-//!   "There's no update for this computer yet. This version stays as it is."
-//!   instead. Releases are universal again from 0.6, so both Macs find theirs.
+//!   quiet place: up to date, or "Couldn't check for updates". A Mac the
+//!   manifest has no build for (an Intel Mac reading a manifest from 0.3 to
+//!   0.5, which were Apple silicon only) answers "There's no update for this
+//!   computer yet. This version stays as it is." instead. Releases are
+//!   universal again from 0.6, so both Macs find theirs.
+//! - On Windows and Linux nothing is installed (decisions.md, entry 108).
+//!   The same check, on the same schedule and switch, reads only the version
+//!   from the manifest, and the page says "Method Budget 0.11.0 is available"
+//!   with a Download button that opens [`help::DOWNLOAD_PAGE`] in the
+//!   browser. That version isn't signed, so it decides nothing else.
 //! - Restart to update saves first: every open budget's changes go into its
 //!   file (Autosave's own rules, so a file changed outside the app is never
 //!   written over), the open tabs and split view are remembered, and what
@@ -60,6 +65,7 @@ use tauri::menu::{CheckMenuItem, MenuItem, MenuItemKind, PredefinedMenuItem, Sub
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use crate::app::{AppState, DocId};
+use crate::help;
 use crate::safety_app::{autosave_pass, Autosaved, Safety};
 
 /// Help > Check for Updates…, answered here.
@@ -115,9 +121,9 @@ pub enum Said {
     Current,
     /// A check (or its download) the user asked for didn't work.
     Failed,
-    /// A check the user asked for, on a computer the manifest has no build
-    /// for (not a Mac, or an Intel Mac reading an Apple-silicon-only
-    /// manifest): this version stays as it is.
+    /// A check the user asked for, on a Mac the manifest has no build for (an
+    /// Intel Mac reading an Apple-silicon-only manifest): this version stays
+    /// as it is.
     NoBuild,
     /// Restart to update couldn't install; the update is still ready.
     InstallFailed,
@@ -136,7 +142,7 @@ pub enum CheckFailed {
 }
 
 /// What an updater error means for the user. `Platform` is this computer
-/// having no build: an Intel Mac (or Windows, or Linux) is refused before
+/// having no build: an Intel Mac is refused before
 /// anything is fetched, and a manifest without a row for this computer is
 /// refused the same way. Anything else is a failed check.
 pub fn check_failure(e: &UpdateError) -> CheckFailed {
@@ -146,13 +152,14 @@ pub fn check_failure(e: &UpdateError) -> CheckFailed {
     }
 }
 
-/// What the page hears (`update-status`, `update_status`): the same five
-/// fields and five phases as always. The suite's own `failed` and
+/// What the page hears (`update-status`, `update_status`): five fields, and
+/// the suite's phases but two. The suite's own `failed` and
 /// `read-only` phases are not the page's: a failure is said once and the
 /// indicator goes back to idle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Status {
-    /// "idle", "checking", "downloading", "ready" or "installing".
+    /// "idle", "checking", "downloading", "ready", "installing" or
+    /// "available" (Windows and Linux: a newer version is out).
     pub phase: &'static str,
     /// The update's version, once one was found.
     pub version: Option<String>,
@@ -167,7 +174,7 @@ pub struct Status {
 /// The suite's status in the page's words, with this answer.
 pub fn page_status(s: &policy::Status, said: Option<Said>) -> Status {
     let (phase, version, manual) = match s.phase {
-        p @ ("checking" | "downloading" | "ready" | "installing") => {
+        p @ ("checking" | "downloading" | "ready" | "installing" | "available") => {
             (p, s.version.clone(), s.manual)
         }
         _ => ("idle", None, false),
@@ -213,7 +220,8 @@ impl Updates {
             remember_first_run(f, current);
         }
         Updates {
-            updater: Updater::new(config, current, settings_file, Instant::now()),
+            updater: Updater::new(config, current, settings_file, Instant::now())
+                .announcing(help::DOWNLOAD_PAGE),
             last_failure: Mutex::new(None),
             check_at_start: AtomicBool::new(false),
         }
@@ -269,6 +277,33 @@ impl Updates {
         );
         let said = page_said(said, *lock(&self.last_failure));
         // A failure is said once; the indicator goes back to idle.
+        self.updater.dismiss();
+        tell(self.status(said));
+        said
+    }
+}
+
+impl Updates {
+    /// One check by a copy that installs nothing ([`Updater::announcing`]):
+    /// is a newer version out? `check` is the updater's own ([`Updater::
+    /// check_now`]), and `tell` hears the start, when the user asked, and
+    /// the end. Blocks, as [`Updates::check_with`] does.
+    pub fn announce_with(
+        &self,
+        manual: bool,
+        check: impl FnOnce(bool) -> Option<policy::Said>,
+        tell: impl Fn(Status),
+    ) -> Option<Said> {
+        if manual {
+            tell(Status {
+                phase: "checking",
+                version: None,
+                manual: true,
+                ..self.status(None)
+            });
+        }
+        let said = page_said(check(manual), None);
+        // A failure is said once; then whatever was known to be out.
         self.updater.dismiss();
         tell(self.status(said));
         said
@@ -445,10 +480,16 @@ pub fn init<R: Runtime>(app: &AppHandle<R>) {
     });
 }
 
-/// One check, then the download if it found something. Blocks: run it on a
+/// One check, then the download if it found something (on Windows and Linux,
+/// only the check). Blocks: run it on a
 /// thread of its own. `manual`: the user asked (Help > Check for Updates).
 pub fn check_now<R: Runtime>(app: &AppHandle<R>, manual: bool) {
     let updates = app.state::<Updates>();
+    if updates.updater.download_page().is_some() {
+        let check = |manual| updates.updater.check_now(manual);
+        updates.announce_with(manual, check, |status| tell(app, status));
+        return;
+    }
     let config = updates.updater.app().clone();
     let current = app.package_info().version.to_string();
     updates.check_with(
@@ -598,6 +639,21 @@ pub fn update_restart<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
         crate::app::confirm_close(&app, go);
     }
     Ok(())
+}
+
+/// The toolbar's Download, where a newer version is announced: the app's own
+/// download page, in the browser. The address is built in; nothing the page
+/// or the network says can change it.
+#[tauri::command]
+pub async fn update_download(updates: State<'_, Updates>) -> Result<(), String> {
+    let page = updates
+        .updater
+        .download_page()
+        .ok_or_else(|| crate::i18n::tr("help.link_not_opened"))?;
+    // Some systems' openers wait for the browser.
+    tauri::async_runtime::spawn_blocking(move || help::open_url(page))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// What's New for this version, once after an update (`None` otherwise, and
@@ -1026,6 +1082,7 @@ mod tests {
             ("installing", "installing"),
             ("failed", "idle"),
             ("read-only", "idle"),
+            ("available", "available"),
         ] {
             let s = policy::Status {
                 phase: suite,
@@ -1035,7 +1092,14 @@ mod tests {
         }
         // Every phase and answer the page can be told is one it knows
         // (ui/js/updates.js, PHASES and TEXT).
-        for p in ["idle", "checking", "downloading", "ready", "installing"] {
+        for p in [
+            "idle",
+            "checking",
+            "downloading",
+            "ready",
+            "installing",
+            "available",
+        ] {
             assert!(UPDATES_JS.contains(&format!("'{p}'")), "{p}");
         }
         for (said, failed, page) in [
@@ -1475,6 +1539,7 @@ mod tests {
         for c in [
             "update_status",
             "update_restart",
+            "update_download",
             "whats_new",
             "release_notes",
         ] {
@@ -1548,6 +1613,73 @@ mod tests {
         assert!(!UPDATES_JS.contains("innerHTML"));
         assert!(!UPDATES_JS.contains("insertAdjacentHTML"));
         assert!(!UPDATES_JS.contains("outerHTML"));
+    }
+
+    /// Where nothing is installed (Windows and Linux), a newer version is
+    /// said, quietly, with the app's own download page. What a check found is
+    /// the updater's to keep, and its own tests'; this is the page's side.
+    #[test]
+    fn a_newer_version_is_announced_where_none_is_installed() {
+        let u = updates(None);
+        let mac = cfg!(target_os = "macos");
+        let page = u.updater.download_page();
+        assert_eq!(page, (!mac).then_some(help::DOWNLOAD_PAGE));
+        assert!(help::allowed_url(help::DOWNLOAD_PAGE));
+        assert!(help::DOWNLOAD_PAGE.starts_with("https://methodbudget.com/"));
+
+        // The suite's phase reaches the page, with its version.
+        let mut suite = u.updater.status(None);
+        suite.phase = "available";
+        suite.version = Some("0.4.0".into());
+        let s = page_status(&suite, None);
+        assert_eq!(
+            (s.phase, s.version.as_deref()),
+            ("available", Some("0.4.0"))
+        );
+        assert!(!s.manual);
+
+        let check = |manual, answer: Option<policy::Said>| {
+            let heard = RefCell::new(Vec::new());
+            let asked = RefCell::new(None);
+            let said = u.announce_with(
+                manual,
+                |m| {
+                    *asked.borrow_mut() = Some(m);
+                    answer
+                },
+                |s| heard.borrow_mut().push(s),
+            );
+            assert_eq!(asked.into_inner(), Some(manual));
+            (said, phases(&heard.into_inner()))
+        };
+        // An automatic look says nothing until it has something to show.
+        assert_eq!(check(false, None), (None, vec![("idle", false, None)]));
+        // One the user asked for shows itself, and answers.
+        for (answer, said) in [
+            (policy::Said::Current, Said::Current),
+            (policy::Said::Failed, Said::Failed),
+        ] {
+            assert_eq!(
+                check(true, Some(answer)),
+                (
+                    Some(said),
+                    vec![("checking", true, None), ("idle", false, Some(said))]
+                )
+            );
+        }
+    }
+
+    /// The real check, and the real switch: with automatic checks off, none
+    /// is ever due.
+    #[test]
+    fn announcing_keeps_the_switch() {
+        let dir = temp_dir("updates-announce");
+        let u = updates(Some(dir.join("updates.json")));
+        let later = Instant::now() + FIRST_CHECK + CHECK_EVERY;
+        assert!(u.updater.due(later));
+        u.updater.set_automatic(false).unwrap();
+        assert!(!u.updater.due(later));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Once a version has been downloaded and checked, a lower one offered

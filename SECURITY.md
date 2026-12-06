@@ -14,11 +14,13 @@ Method Budget is a local desktop app. Budgets are files on your own disk; there 
 server, no account, no telemetry and no cloud.
 
 **No network unless checking for updates.** The only time the app goes online is to check
-for a new version of itself, and to download it when there is one:
+for a new version of itself, and (on a Mac) to download it when there is one:
 
 - A couple of minutes after the app starts, then every six hours, it fetches a small
   manifest (`latest.json`) from the project's GitHub Releases, and, when a newer version is
-  listed, its download. Turn this off with Help > Check for Updates Automatically; Help >
+  listed, its download. On Windows and Linux it reads only the version number, downloads
+  nothing, and shows a Download button that opens methodbudget.com in your browser. Turn
+  this off with Help > Check for Updates Automatically; Help >
   Check for Updates then checks only when asked.
 - The request carries nothing about you or your budgets: it is a plain HTTPS download, with
   the updater's name and version as its user agent.

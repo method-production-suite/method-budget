@@ -88,8 +88,8 @@ room.
 |---|---|---|---|---|
 | macOS, Apple silicon | Yes | Yes, notarized by Apple | Yes | Yes |
 | macOS, Intel | Yes, from 0.6 (one app for both kinds of Mac; 0.3 to 0.5 were Apple silicon only) | Yes | Not checked | From 0.6; a copy of 0.2 updates to it |
-| Windows (x64) | Yes | Not yet | Not yet | Not yet |
-| Linux (x64, `.deb` and AppImage) | Yes | Not applicable | Not yet | Not yet |
+| Windows (x64) | Yes | Not yet | Not yet | Not yet; it says when there is a new version |
+| Linux (x64, `.deb` and AppImage) | Yes | Not applicable | Not yet | Not yet; it says when there is a new version |
 
 Not there yet: tested Windows and Linux builds, updates in place on those two, and starter
 templates with charts of accounts (being written now). The [roadmap](docs/ROADMAP.md) has

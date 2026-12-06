@@ -37,6 +37,9 @@ pub const NEW_ISSUE_BASE: &str =
     "https://github.com/method-production-suite/method-budget/issues/new";
 /// The suite's website.
 pub const SUITE_SITE: &str = "https://methodproduction.com";
+/// Where a newer version is downloaded by hand: the app's own site (the
+/// toolbar's Download, on Windows and Linux; src/updater.rs).
+pub const DOWNLOAD_PAGE: &str = "https://methodbudget.com/#download";
 /// The product's name, as the footer says it.
 pub const PRODUCT: &str = "Method Budget";
 /// About the longest body a report carries.
@@ -300,10 +303,10 @@ fn os_version() -> Option<String> {
 // ---------------------------------------------------------------------------
 // Opening a link
 
-/// Whether `url` is one the app may open: the user guide, the website, or
-/// a new issue whose body is form-encoded text and nothing else.
+/// Whether `url` is one the app may open: the user guide, the website, the
+/// download page, or a new issue whose body is form-encoded text and nothing else.
 pub fn allowed_url(url: &str) -> bool {
-    if url == USER_GUIDE || url == SUITE_SITE {
+    if url == USER_GUIDE || url == SUITE_SITE || url == DOWNLOAD_PAGE {
         return true;
     }
     let Some(body) = url
@@ -511,12 +514,17 @@ mod tests {
     fn only_the_help_links_may_be_opened() {
         assert!(allowed_url(USER_GUIDE));
         assert!(allowed_url(SUITE_SITE));
+        assert!(allowed_url(DOWNLOAD_PAGE));
         let bug = |body: &str| format!("{NEW_ISSUE_BASE}?body={body}");
         assert!(allowed_url(&bug("Hello+%C2%B7+there")));
         for no in [
             "",
             "https://methodproduction.com/",
             "https://methodproduction.com.evil.example",
+            "https://methodbudget.com",
+            "https://methodbudget.com/#download&x",
+            "https://methodbudget.com.evil.example/#download",
+            "http://methodbudget.com/#download",
             "http://methodproduction.com",
             "file:///etc/passwd",
             "javascript:alert(1)",

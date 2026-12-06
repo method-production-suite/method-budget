@@ -3294,10 +3294,16 @@ and page.
   nothing at all; only Help > Check for Updates answers, in the same place for a few
   seconds ("Method Budget is up to date." or "Couldn't check for updates"). Releases are
   universal (Intel and Apple silicon) from 0.6, and the manifest lists the one archive for
-  both Macs. Where the manifest has no build for the computer (method-update's
-  `UpdateError::Platform`: not a Mac, or an Intel Mac reading a manifest from 0.3 to 0.5)
+  both Macs. Where the manifest has no build for a Mac (method-update's
+  `UpdateError::Platform`: an Intel Mac reading a manifest from 0.3 to 0.5)
   the answer is "There's no update for this computer yet. This version stays as it is." and
   the installed version keeps working. Nothing appears as a dialog while you work.
+- **On Windows and Linux** the app installs nothing (decisions.md, entry 108). The same check, on the
+  same schedule and switch, reads only the version number from the manifest and downloads nothing. When
+  a newer version is out, the toolbar says **Method Budget 0.11.0 is available** with a
+  **Download** button, which opens methodbudget.com's download section in the browser: an
+  address built into the app, never one from the manifest. It stays until that version, or a
+  later one, is installed, and a check that fails doesn't take it away. Help > Check for Updates answers as on a Mac.
 - **Only the update's hosts.** Every request and every redirect goes over https to the
   endpoint's host, or to GitHub's two download hosts when the endpoint is on github.com
   (`transport::host_allowed`); a manifest that points the download anywhere else fails the
@@ -3326,8 +3332,9 @@ and page.
 
 The page's side (main window only): `update_status` (the indicator's state:
 `{ phase, version, manual, said, automatic }`, `phase` being idle, checking, downloading,
-ready or installing; `manual` when the user asked; `said` a one-time answer: `current`,
-`failed`, `no-build` or `install-failed`), `update_restart`, `whats_new` (the notes once after an
+ready, installing or available; `manual` when the user asked; `said` a one-time answer: `current`,
+`failed`, `no-build` or `install-failed`), `update_restart`, `update_download` (opens the
+download page), `whats_new` (the notes once after an
 update, else null) and `release_notes`. Rust sends `update-status` events with the same
 shape. Check for Updates and the automatic switch are answered in Rust (src/updater.rs).
 method-update's own `failed` and `read-only` phases never reach the page: a failure is said
@@ -3732,7 +3739,7 @@ untrusted (a budget file is data from anywhere).
   `index.html?panel=setup`), never a URL from the page.
 - **Least privilege for the web view.** `capabilities/main.json` grants the main window
   only the app's own budget commands, the tab commands among them (and sending events to the
-  tools and Budget Setup windows), and four update commands of ours (`update_status`,
+  tools and Budget Setup windows), and five update commands of ours (`update_download`, `update_status`,
   `update_restart`, `whats_new`, `release_notes`). No window is granted the updater
   plugin's own commands (`updater:*`): the plugin is driven from Rust only, and a test
   checks that no capability names it.
