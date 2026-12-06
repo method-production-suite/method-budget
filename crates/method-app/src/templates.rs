@@ -121,7 +121,11 @@ pub async fn template_save<R: Runtime>(
     let Some(picked) = dialog.blocking_save_file() else {
         return Ok(None);
     };
-    let path = with_budget_extension(picked.into_path().map_err(|e| e.to_string())?);
+    let picked = picked.into_path().map_err(|e| e.to_string())?;
+    let path = with_budget_extension(picked.clone());
+    if !crate::replace::may_replace(&window, &picked, [path.as_path()]) {
+        return Ok(None);
+    }
     let text = {
         let docs = state.docs();
         if docs.find_file(&path).is_some() {

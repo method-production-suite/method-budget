@@ -406,7 +406,11 @@ pub async fn pack_export<R: Runtime>(
     let Some(picked) = dialog.blocking_save_file() else {
         return Ok(None);
     };
-    let path = crate::app::with_budget_extension(picked.into_path().map_err(|e| e.to_string())?);
+    let picked = picked.into_path().map_err(|e| e.to_string())?;
+    let path = crate::app::with_budget_extension(picked.clone());
+    if !crate::replace::may_replace(&window, &picked, [path.as_path()]) {
+        return Ok(None);
+    }
     write_pack(&state.docs(), &path, &built)?;
     let name = path
         .file_name()

@@ -13,6 +13,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::app::{AppState, DocId};
 use crate::docs::Docs;
+use crate::replace::may_replace;
 use crate::safety::{write_atomically, Access};
 use crate::session::DocsFiles;
 
@@ -75,10 +76,14 @@ pub async fn export_budget<R: Runtime>(
         let Some(picked) = dialog.blocking_save_file() else {
             return Ok(ExportOutcome::default());
         };
+        let picked = picked.into_path().map_err(|e| e.to_string())?;
         let file = OutFile {
-            path: with_json_extension(picked.into_path().map_err(|e| e.to_string())?),
+            path: with_json_extension(picked.clone()),
             bytes: copy.bytes,
         };
+        if !may_replace(&window, &picked, [file.path.as_path()]) {
+            return Ok(ExportOutcome::default());
+        }
         let files = write_files(&state.docs(), &[file])?;
         return Ok(ExportOutcome { done: true, files });
     }
@@ -104,8 +109,12 @@ pub async fn export_budget<R: Runtime>(
     let Some(picked) = dialog.blocking_save_file() else {
         return Ok(ExportOutcome::default());
     };
-    let out = with_extension(picked.into_path().map_err(|e| e.to_string())?, format);
+    let picked = picked.into_path().map_err(|e| e.to_string())?;
+    let out = with_extension(picked.clone(), format);
     let files = render_files(&prepared.workbook, format, &out)?;
+    if !may_replace(&window, &picked, files.iter().map(|f| f.path.as_path())) {
+        return Ok(ExportOutcome::default());
+    }
     let files = write_files(&state.docs(), &files)?;
     Ok(ExportOutcome { done: true, files })
 }

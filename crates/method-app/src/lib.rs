@@ -40,6 +40,7 @@ pub mod quickadd;
 pub mod rates;
 pub mod rename;
 pub mod renumber;
+pub mod replace;
 pub mod reports;
 pub mod review;
 pub mod rowstyle;
