@@ -10,9 +10,6 @@
 use std::path::Path;
 
 use tauri::{Runtime, WebviewWindow};
-use tauri_plugin_dialog::{
-    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
-};
 
 /// Most files named in the question.
 const LISTED: usize = 5;
@@ -50,33 +47,12 @@ pub fn may_replace<'a, R: Runtime>(
     if names.is_empty() {
         return true;
     }
-    ask(
+    crate::ask::one(
         window,
         crate::i18n::tr("dialog.replace_title"),
         question(&names),
+        crate::i18n::tr("dialog.replace"),
     )
-}
-
-/// Asks `message`, Replace or Cancel: true only when Replace was pressed.
-///
-/// Cancel must be the second button. Escape, or closing the question, is
-/// reported as the second one, whatever it says: with Replace there, backing
-/// out would replace the file.
-pub fn ask<R: Runtime>(window: &WebviewWindow<R>, title: String, message: String) -> bool {
-    let replace = crate::i18n::tr("dialog.replace");
-    let cancel = crate::i18n::tr("dialog.cancel");
-    let choice = window
-        .dialog()
-        .message(message)
-        .title(title)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            replace.clone(),
-            cancel,
-        ))
-        .parent(window)
-        .blocking_show_with_result();
-    choice == MessageDialogResult::Custom(replace)
 }
 
 #[cfg(test)]
@@ -131,38 +107,6 @@ mod tests {
         assert!(question(&names(1)).contains("f1.csv"));
         let many = question(&names(9));
         assert!(many.contains('9') && many.contains("f5.csv") && !many.contains("f6.csv"));
-    }
-
-    /// Backing out of a question answers with its second button, so that one
-    /// is Cancel ([`ask`]). It is asked in this one place, the right way round.
-    #[test]
-    fn backing_out_never_replaces() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        // Not written whole, or it would find itself.
-        let call = ["OkCancel", "Custom("].concat();
-        let mut found = Vec::new();
-        let mut dirs = vec![src];
-        while let Some(d) = dirs.pop() {
-            for e in std::fs::read_dir(d).unwrap() {
-                let p = e.unwrap().path();
-                if p.is_dir() {
-                    dirs.push(p);
-                } else if p.extension().is_some_and(|e| e == "rs") {
-                    let text = std::fs::read_to_string(&p).unwrap();
-                    for (i, _) in text.match_indices(&call) {
-                        let args: String = text[i + call.len()..]
-                            .chars()
-                            .take_while(|c| *c != ')')
-                            .filter(|c| !c.is_whitespace())
-                            .take(40)
-                            .collect();
-                        let name = p.file_name().unwrap().to_string_lossy().into_owned();
-                        found.push((name, args));
-                    }
-                }
-            }
-        }
-        assert_eq!(found, [("replace.rs".into(), "replace.clone(".to_string())]);
     }
 
     /// Every save through the dialog asks. (A review file is saved under

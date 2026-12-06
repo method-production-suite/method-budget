@@ -14,9 +14,7 @@ use std::path::{Path, PathBuf};
 
 use method_core::RowId;
 use tauri::{AppHandle, Manager, Runtime, State, WebviewWindow};
-use tauri_plugin_dialog::{
-    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
-};
+use tauri_plugin_dialog::DialogExt;
 
 pub use crate::docs::{AppState, DocGuard, DocId};
 use crate::edit::{self, CurrencyInput, FringeInput, GroupInput, UnitInput};
@@ -1044,13 +1042,13 @@ pub fn set_cells<R: Runtime>(
 // budget with unsaved changes.
 
 /// The question when budgets `names` have unsaved changes: the message, and
-/// the labels of the save, discard and cancel buttons.
-pub(crate) fn close_question(names: &[String]) -> (String, [String; 3]) {
+/// the labels of the save and discard buttons.
+pub(crate) fn close_question(names: &[String]) -> (String, [String; 2]) {
     use crate::i18n::{tr, tr_count, tr_with};
     if let [one] = names {
         return (
             tr_with("dialog.unsaved_one", &[("name", one)]),
-            [tr("dialog.save"), tr("dialog.discard"), tr("dialog.cancel")],
+            [tr("dialog.save"), tr("dialog.discard")],
         );
     }
     let list: Vec<String> = names.iter().map(|n| format!("\u{2022} {n}")).collect();
@@ -1060,11 +1058,7 @@ pub(crate) fn close_question(names: &[String]) -> (String, [String; 3]) {
             names.len(),
             &[("list", &list.join("\n"))],
         ),
-        [
-            tr("dialog.save_all"),
-            tr("dialog.discard_all"),
-            tr("dialog.cancel"),
-        ],
+        [tr("dialog.save_all"), tr("dialog.discard_all")],
     )
 }
 
@@ -1089,39 +1083,24 @@ pub(crate) fn confirm_close<R: Runtime>(app: &AppHandle<R>, then: impl FnOnce() 
             .filter_map(|id| docs.get(*id).map(Session::tab_label))
             .collect()
     };
-    let (message, [save, discard, cancel]) = close_question(&names);
-    let mut dialog = app
-        .dialog()
-        .message(message)
-        .title(crate::i18n::tr("dialog.unsaved_changes"))
-        .kind(MessageDialogKind::Warning)
-        // Saving comes first, so it is the default (Enter); Escape and
-        // closing the alert cancel. Only an explicit click on the discard
-        // button throws work away.
-        .buttons(MessageDialogButtons::YesNoCancelCustom(
-            save.clone(),
-            discard.clone(),
-            cancel,
-        ));
-    if let Some(w) = app.get_webview_window(crate::tools::MAIN) {
-        dialog = dialog.parent(&w);
-    }
+    let (message, actions) = close_question(&names);
+    let title = crate::i18n::tr("dialog.unsaved_changes");
     let handle = app.clone();
-    dialog.show_with_result(move |choice| match choice {
-        MessageDialogResult::Custom(c) if c == save => {
+    // Saving comes first, so it is the default (Enter). Only an explicit
+    // click on the discard button throws work away (src/ask.rs).
+    crate::ask::either(app, title, message, actions, move |choice| {
+        if choice == 0 {
             // Save dialogs wait for the user, so not on the event loop.
             std::thread::spawn(move || {
                 if save_all(&handle, &dirty) {
                     then();
                 }
             });
-        }
-        MessageDialogResult::Custom(c) if c == discard => {
+        } else {
             // Thrown away on purpose: no recovery copies of them either.
             crate::safety_app::discarded(&handle);
             then();
         }
-        _ => {}
     });
 }
 
@@ -1143,16 +1122,11 @@ fn save_all<R: Runtime>(app: &AppHandle<R>, ids: &[DocId]) -> bool {
             Ok(Some(true)) => crate::safety_app::tell_saved(app, id),
             Ok(_) => return false,
             Err(e) => {
-                window
-                    .dialog()
-                    .message(crate::i18n::tr_with(
-                        "dialog.save_failed_nothing_closed",
-                        &[("error", &e)],
-                    ))
-                    .title(crate::i18n::tr("dialog.couldnt_save"))
-                    .kind(MessageDialogKind::Error)
-                    .parent(&window)
-                    .blocking_show();
+                crate::ask::tell(
+                    &window,
+                    crate::i18n::tr("dialog.couldnt_save"),
+                    crate::i18n::tr_with("dialog.save_failed_nothing_closed", &[("error", &e)]),
+                );
                 return false;
             }
         }
@@ -1698,14 +1672,14 @@ mod tests {
     fn closing_asks_about_every_unsaved_budget_at_once() {
         let (one, buttons) = close_question(&["Pilot".to_string()]);
         assert!(one.contains("\"Pilot\" has unsaved changes"), "{one}");
-        assert_eq!(buttons, ["Save", "Discard", "Cancel"]);
+        assert_eq!(buttons, ["Save", "Discard"]);
         let (two, buttons) = close_question(&["Pilot".into(), "Untitled feature".into()]);
         assert!(two.starts_with("2 budgets have unsaved changes"), "{two}");
         assert!(
             two.contains("\u{2022} Pilot\n\u{2022} Untitled feature"),
             "{two}"
         );
-        assert_eq!(buttons, ["Save All", "Discard All", "Cancel"]);
+        assert_eq!(buttons, ["Save All", "Discard All"]);
         assert!(!two.contains('\u{2014}'), "no em dashes");
     }
 
