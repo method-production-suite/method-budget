@@ -296,6 +296,7 @@ pub const MESSAGES: &[Message] = &[
     m("engine.find.stale", "some of the checked results no longer match (the budget changed); search again"),
     m("engine.find.type_replacement", "type a global, a number or a formula to put in its place"),
     m("engine.find.type_what", "type what to find first"),
+    plural("engine.import.again", "{count} line on this sheet is in this budget already. Importing would add it again, and it would count twice.", "{count} lines on this sheet are in this budget already. Importing would add them again, and they would count twice."),
     m("engine.import.bad_pattern", "That numbering pattern can't be used: {why}."),
     m("engine.import.cant_read", "Couldn't read {file}: {why}."),
     m("engine.import.chart_applied", "Applied the chart: {changes}."),

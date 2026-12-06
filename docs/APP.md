@@ -2627,9 +2627,9 @@ spec (a preset's fields) or the older `"topsheet"`, `"detail"` or `"both"`.
 JSON, all under **File > Export Spreadsheet, CSV or JSON**. JSON comes back whole: a `.mthd` file is
 itself JSON ([FORMAT.md](FORMAT.md)), so another program can read and change one, and File >
 Open opens it, named `.mthd` or `.json`. A spreadsheet doesn't yet: File > Import Spreadsheet… adds
-its rows as new lines, so importing a budget's own export back into it would count
-every line twice. To bring changes back from a spreadsheet, import into a new tab (the
-dialog's **a new budget tab**).
+its rows as new lines, so a budget's own export brought back into it would count every line
+twice, and the dialog warns of it. To bring changes back from a spreadsheet, import into a new
+tab (the dialog's **a new budget tab**).
 
 **File > Export Spreadsheet, CSV or JSON** has these items, each asking where to save with a native Save dialog
 (in the budget's folder, named after its file or, untitled, its title):
@@ -2732,6 +2732,13 @@ changes:
   in with what each comes to; skipped rows and rows with something left out (each with its
   row number and why), new accounts and categories, and setup items added or left off are
   listed below. Import is disabled while nothing would be imported.
+- **A sheet that is in the budget already.** An import only adds lines; it never changes the
+  ones here. So a budget's own export brought back, or a sheet imported twice, would count
+  every line twice. When at least half of a sheet's lines are in the budget already (the same description in the
+  same account, or the Row ID an export gave them, on lines that come to something), the dialog
+  says how many and what the grand total would become, and Import stays off until **Add them
+  again** is ticked. It goes by the lines, not the file, so an older version's export, or one
+  saved again by another program, is known too. (The check against the sheet's totals can't tell: a line added twice matches the sheet both times.)
 - **Check against the sheet's totals.** With a line total column mapped, each imported
   line's total (base currency, after import, as the budget calculates it; a subtotal row's
   running total) is compared with the sheet's: how many lines were compared, how many

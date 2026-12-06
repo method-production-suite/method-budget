@@ -254,3 +254,24 @@
 .sd-table tr.sd-off td {
   color: var(--text-muted);
 }
+
+/* A sheet that is in the budget already: what adding it again would do. */
+.si-again {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  color: var(--text);
+}
+
+.si-again[hidden] {
+  display: none;
+}
+
+.si-again strong {
+  color: var(--danger);
+}
+
+.si-again-then {
+  margin: 4px 0 8px;
+}

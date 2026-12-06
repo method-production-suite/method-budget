@@ -726,9 +726,22 @@ fn import_with_and_without_a_mapping() {
         0
     );
 
-    // Into a copy of a budget, columns guessed: the lines double up.
+    // Into a copy of a budget, columns guessed: the lines would double up,
+    // which is refused, and said by a dry run.
     let into = d.path("into.mthd");
     let o = method(&["import", &x, "--into", &p, "-o", &into]);
+    assert_eq!(code(&o), 1);
+    assert!(err(&o).contains("count twice"), "{}", err(&o));
+    assert!(err(&o).contains("--again"), "{}", err(&o));
+    assert!(!Path::new(&into).exists());
+    let o = method(&["import", &x, "--into", &p, "-o", &into, "--dry-run"]);
+    assert_eq!(code(&o), 0, "{}", err(&o));
+    assert!(out(&o).contains("WARNING"), "{}", out(&o));
+    assert!(!Path::new(&into).exists());
+    // --force is about the file, not this.
+    let o = method(&["import", &x, "--into", &p, "-o", &into, "--force"]);
+    assert_eq!(code(&o), 1);
+    let o = method(&["import", &x, "--into", &p, "-o", &into, "--again"]);
     assert_eq!(code(&o), 0, "{}", err(&o));
     let grand_before = total(&p, "atl_btl");
     let grand_after = total(&into, "atl_btl");

@@ -305,7 +305,7 @@ naming the line (`edit.txt line 4: there is no fringe FICA`). The output lists e
 change, then the totals before and after; `--dry-run` shows the changes and a full
 diff summary and writes nothing.
 
-### `method-budget import <sheet> -o <out.mthd> [--mapping M.json] [--into B.mthd] [--title T] [--currency C] [--force] [--dry-run]`
+### `method-budget import <sheet> -o <out.mthd> [--mapping M.json] [--into B.mthd] [--title T] [--currency C] [--again] [--force] [--dry-run]`
 
 Adds a sheet's rows to a budget as detail lines, with the app's own importer (decision
 36): `.xlsx` workbooks, CSV and tab-delimited text, with the same limits, account
@@ -316,6 +316,9 @@ matching, reconciliation and cautious defaults.
   budget titled after the sheet's file (`--title` and `--currency`, default USD, change
   that); give the mapping `"create_accounts": true` then.
 - `-o` is refused when it exists, unless it is the `--into` budget or `--force` is given.
+- An import only adds lines, so a sheet whose lines are in the `--into` budget already (its own
+  export, or one imported before) would count them twice. It is refused, with exit code 1,
+  unless `--again` is given; `--dry-run` says so instead.
 - The output says how many lines went in, what was added, every skipped row and warning
   (the first 20), and how the sheet's line totals compare with the budget's.
 

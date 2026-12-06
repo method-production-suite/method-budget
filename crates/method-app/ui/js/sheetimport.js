@@ -126,6 +126,11 @@ export function presetFor(list, signature) {
 // ---------------------------------------------------------------------------
 // The dialog
 
+/** True when `p`, a preview, is of a sheet that is in the budget already. */
+export function inAlready(p) {
+  return Boolean(p && p.repeats && p.repeats.again);
+}
+
 /** What Rust gets for the dialog's state (`extra`: detect_header, guess). */
 export function requestFrom(st, extra = {}) {
   return {
@@ -138,6 +143,7 @@ export function requestFrom(st, extra = {}) {
     create_setup: st.createSetup,
     default_account: st.defaultAccount,
     target: st.target,
+    again: st.again === true,
     ...extra,
   };
 }
@@ -187,6 +193,8 @@ export function showDialog(ctx, picked, opts = {}) {
     // preset doesn't keep).
     accountTyped: false,
     target: opts.target === 'new' ? 'new' : 'current',
+    // Ticked: add lines that are in the budget already (renderAgain).
+    again: false,
     preview: null,
     presetName: '',
     presets: loadPresets(),
@@ -204,7 +212,7 @@ export function showDialog(ctx, picked, opts = {}) {
 
   const updateButton = () => {
     const p = st.preview;
-    ui.ok.disabled = busy || !p || p.line_count === 0;
+    ui.ok.disabled = busy || !p || p.line_count === 0 || (inAlready(p) && !st.again);
     ui.ok.textContent = p && p.line_count ? t('sheetimport.import_n', { count: p.line_count }) : t('sheetimport.import');
   };
 
@@ -478,6 +486,28 @@ export function showDialog(ctx, picked, opts = {}) {
     ui.summary.replaceChildren(...parts);
   };
 
+  /**
+   * A sheet that is in the budget already (its own export, say): what adding
+   * it again would do, and a box to tick before Import will. It stays in
+   * view, outside the part that scrolls.
+   */
+  const renderAgain = () => {
+    const p = st.preview;
+    const show = inAlready(p);
+    if (!show) st.again = false;
+    ui.againBox.checked = st.again;
+    ui.again.hidden = !show;
+    if (!show) return;
+    const { lines, of } = p.repeats;
+    const what = lines >= of ? t('sheetimport.again.all', { count: lines }) : t('sheetimport.again.some', { lines, of });
+    const known = p.grand_total_before !== null && p.grand_total_after !== null;
+    const then = known
+      ? t('sheetimport.again.twice_total', { before: money(p.grand_total_before), after: money(p.grand_total_after) })
+      : t('sheetimport.again.twice');
+    ui.againWhat.textContent = what;
+    ui.againThen.textContent = then;
+  };
+
   const renderReconciliation = () => {
     const p = st.preview;
     const r = p && p.reconciliation;
@@ -493,7 +523,8 @@ export function showDialog(ctx, picked, opts = {}) {
     } else if (!r.mismatched) {
       parts.push(
         el('p', {
-          class: 'si-ok',
+          // No green for lines that would count twice: they match the sheet all the same.
+          class: inAlready(p) ? 'modal-message' : 'si-ok',
           text: t('sheetimport.recon.all_match', { count: r.compared, sum: money(r.computed_sum) }),
         }),
       );
@@ -559,6 +590,7 @@ export function showDialog(ctx, picked, opts = {}) {
     renderLines();
     renderReconciliation();
     renderDetails();
+    renderAgain();
     updateButton();
     if (ui.syncOptions) ui.syncOptions();
     if (focusKey && ui.root) {
@@ -638,6 +670,22 @@ export function showDialog(ctx, picked, opts = {}) {
       ui.error = el('p', { class: 'modal-error', attrs: { role: 'alert' } });
       ui.error.hidden = true;
 
+      ui.againWhat = el('strong', {});
+      ui.againThen = el('p', { class: 'si-again-then' });
+      ui.againBox = el('input', { attrs: { type: 'checkbox', id: 'si-again' } });
+      ui.againBox.addEventListener('change', () => {
+        st.again = ui.againBox.checked;
+        updateButton();
+      });
+      ui.again = el(
+        'div',
+        { class: 'si-again', attrs: { role: 'alert' } },
+        ui.againWhat,
+        ui.againThen,
+        el('label', { class: 'rs-check', attrs: { for: 'si-again' } }, ui.againBox, el('span', { text: t('sheetimport.again.add') })),
+      );
+      ui.again.hidden = true;
+
       const cancel = el('button', { class: 'btn', text: t('modal.cancel'), attrs: { type: 'button', 'data-autofocus': true } });
       ui.ok = el('button', { class: 'btn btn-primary', text: t('sheetimport.import'), attrs: { type: 'button' } });
       ui.ok.disabled = true;
@@ -682,6 +730,7 @@ export function showDialog(ctx, picked, opts = {}) {
         title,
         intro,
         scroll,
+        ui.again,
         ui.error,
         el('div', { class: 'modal-actions' }, cancel, ui.ok),
       );
