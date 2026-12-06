@@ -4082,8 +4082,8 @@ and contrast"; the audit and what is left: docs/research/accessibility-audit.md)
   accept these signatures too. This replaces entry 48's "`requireSignedVersion` stays off".
 - **Dependencies.** The crate-age check passes a git package only from a repository on
   `scripts/crate-age-git-allow.txt`, pinned to a full commit (Method Reader's rule,
-  SUITE-STANDARDS.md section 6); method-libs is its one entry, and `cargo deny` allows the
-  same repository. The app gains method-update, ureq 3.4.2, ureq-proto 0.6.4 (0.6.5 was a
+  SUITE-STANDARDS.md section 6; since 2026-12 the list names the commit too, `URL COMMIT`);
+  method-libs is its one entry, and `cargo deny` allows the same repository. The app gains method-update, ureq 3.4.2, ureq-proto 0.6.4 (0.6.5 was a
   day old; 0.6.4 is what method-libs passed with), utf8-zero 0.8.1 and webpki-roots 1.0.9;
   the release tooling gains minisign 0.7.3 and its key-file crates (scrypt, salsa20,
   pbkdf2, hmac, cipher, inout, rpassword, rtoolbox). Gone: the plugin and the reqwest TLS
