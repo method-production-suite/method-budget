@@ -61,7 +61,7 @@ is a file you own.
   [Importing](#importing).
 - **Your budget is an open file.** Budgets are `.mthd` files: plain, documented JSON
   ([docs/FORMAT.md](docs/FORMAT.md)). Any tool can read them, they diff cleanly, and you
-  are never locked in.
+  are never locked in. **File > Export Spreadsheet, CSV or JSON** writes the rest.
 - **Keyboard first.** Drill into an account, climb back to the topsheet, step between
   accounts, fill down and move rows without reaching for the mouse.
 - **Scriptable.** The `method-budget` command line runs the same engine with no window,
@@ -132,7 +132,7 @@ this section.
 - **Keyboard-first grid.** Drill in, climb out, step between accounts, fill down and move rows without touching the mouse; a shortcut sheet lists every key.
 - **Type-ahead and add on the fly.** Units, currencies, sets, locations and globals complete as you type, and a new one can be added right from the cell.
 - **Never lose work.** Autosave into the file, recovery copies for untitled budgets, rolling backups and a restore after a crash.
-- **Budget tabs and split view.** Open several budgets as tabs, each with its own undo, and put two side by side in one window.
+- **Budget tabs and split view.** Open several budgets as tabs, each with its own undo, open a category or account in a tab of its own, and put two side by side in one window.
 - **History list.** Every undo step is listed by name and time; click one to go back to it, or save it as a version.
 - **Find and replace.** Search descriptions, account numbers, fringes, globals, groups, notes and formulas, then replace only in the results you tick, as one undo step.
 - **Copy rows with everything on them.** Rows keep their fringes, groups, notes, style and ranges when copied, even between budgets, with a review of what the paste will change.
@@ -161,7 +161,7 @@ this section.
 - **Reports saved in the budget.** Pick sections, accounts and layout, save them as named presets with header and footer fields, and print straight to PDF.
 - **Live preview.** The setup dialog shows the printed pages as you change them, with page navigation and a jump list of sections.
 - **More than the topsheet.** Category summaries, account detail, setup tables, chart of accounts, group totals, budget information and a notes list.
-- **Spreadsheet export.** One spreadsheet (.xlsx) with topsheet, accounts, detail and setup tables, plus CSV and tab-delimited files for accounting.
+- **Spreadsheet, CSV and JSON export.** One spreadsheet (.xlsx) with topsheet, accounts, detail and setup tables, plus CSV files, tab-delimited files for accounting and the whole budget as JSON.
 - **Spreadsheet import.** Turn any department's spreadsheet (.xlsx), CSV or tab-delimited file into budget lines with a column mapping and a line-by-line check of the totals.
 - **Import from other budgeting apps.** Open a budget from another program's JSON, XML, spreadsheet (.xlsx) or tab-delimited export, with a line-by-line check against that program's own totals.
 - **Bid layouts.** Name your own header fields, group accounts into sections by category, account or a range of numbers, and add running subtotals and markups; every account counts once, so the bid always adds up to the budget plus its markups.

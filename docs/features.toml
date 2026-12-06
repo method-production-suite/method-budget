@@ -217,9 +217,9 @@ ref = ["1.1", "D20"]
 [[feature]]
 group = "editor"
 title = "Budget tabs and split view"
-text = "Open several budgets as tabs, each with its own undo, and put two side by side in one window."
+text = "Open several budgets as tabs, each with its own undo, open a category or account in a tab of its own, and put two side by side in one window."
 status = "have"
-ref = ["1.9", "2.26", "D25", "D40"]
+ref = ["1.9", "2.26", "D25", "D40", "D106"]
 
 [[feature]]
 group = "editor"
@@ -369,8 +369,8 @@ ref = ["2.5", "D33"]
 
 [[feature]]
 group = "reports"
-title = "Spreadsheet export"
-text = "One spreadsheet (.xlsx) with topsheet, accounts, detail and setup tables, plus CSV and tab-delimited files for accounting."
+title = "Spreadsheet, CSV and JSON export"
+text = "One spreadsheet (.xlsx) with topsheet, accounts, detail and setup tables, plus CSV files, tab-delimited files for accounting and the whole budget as JSON."
 status = "have"
 ref = ["2.1", "D30"]
 

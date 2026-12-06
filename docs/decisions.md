@@ -5731,6 +5731,30 @@ From then on that computer keeps out the real owner's changes.
 
 **Recommend the proposal**, in the same release as 104. Not built: it waits on the owner.
 
+## 106. A category or account in its own tab, and JSON in the Export menu (2026-12-06)
+
+Two requests from a user (discussions 166 and 167), built at the owner's instruction.
+
+- **A view tab is another place to look at one open budget from.** It isn't a copy, and Rust
+  doesn't know about it: the budget keeps its one session, file, undo history and saved state,
+  and the page keeps each view's place (ui/js/viewtabs.js; per pane, as it already kept where
+  each budget was left). So an edit shows in every tab with nothing to keep in step, and the
+  budget file doesn't change. View tabs last as long as the window: saving them would mean
+  deciding what a saved place means after accounts move, for little.
+- **The budget's own tab is the budget.** Its views follow it in the strip and move with it. Its dot is the only
+  unsaved mark. Closing it closes the budget and its views, with one question; closing a view
+  closes a tab and asks nothing.
+- **Cmd+click (Ctrl+click) still selects rows.** The request asked for it, but the grid has
+  used it for picking several rows since the start, as spreadsheets do. In its place: the
+  right-click menu, a middle click (behind the tab in front, as in browsers), a double-click
+  with Cmd or Ctrl held (a double-click opens here), and Shift+Cmd+Down beside Cmd+Down.
+- **Not yet**: a view on its own in the other pane (its budget moves, and its views with it),
+  and views kept across launches.
+- **Export says what it makes.** The menu is **Export Spreadsheet, CSV or JSON**, and JSON is
+  one of its items: the file saving writes, named `.json`, which Open already read. A budget
+  with a problem in a cell exports as JSON all the same, since it carries what was typed and
+  no totals.
+
 ## 107. A sheet that is in the budget already is never added unasked (2026-12-06)
 
 Import Spreadsheet adds lines (decision 36); it can't change the ones already here. So bringing a

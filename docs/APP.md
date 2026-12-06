@@ -75,6 +75,18 @@ menu lists every open budget, the one in front ticked. The window title names th
 front. The next start reopens the files that were open as tabs, in order, with the same one
 in front; budgets that never had a file come back through their recovery copies (below).
 
+**A category or account in its own tab** (decisions.md, entry 106). Right-click a category
+on the topsheet or an account in its list and pick **Open in new tab**; or middle-click it
+(it opens behind the tab in front), double-click it with Cmd (Ctrl) held, or press
+Shift+Cmd+Down (Ctrl+Shift+Down; Go > Open in New Tab). It is another place to look at the same open budget
+from, not a copy: one file, one undo history and one saved state, and a change made in one
+tab shows in the others. Its tab sits after its budget's and says which account or category
+it shows, following it as you move about in it. Opening one that is open already brings its
+tab forward. Closing it (Cmd+W with it in front, the ×, or a middle click on the tab) closes only the tab; closing the budget's own tab
+closes the budget and all its tabs, and asks about unsaved changes once. These tabs aren't
+saved: the next start reopens the budget alone. In split view they stay in the pane their
+budget is in.
+
 **Split view.** View > Split Right (Shift+Cmd+\\; Cmd+\\ is the Credits tab) splits the
 window into two panes side by side (decisions.md, entry 40; behavior note 04). Each pane
 has its own tab strip, breadcrumb, level buttons, grid and footer totals. The new pane at
@@ -1122,6 +1134,7 @@ list for your platform. The list lives in one place, `ui/js/shortcuts.js`; the m
 | First, second budget tab | Cmd+1, Cmd+2 | Ctrl+1, Ctrl+2 |
 | On a budget tab: the previous or next tab; move the tab | Left, Right (also Home, End); Option+Shift+Left, Right | Left, Right (also Home, End); Alt+Shift+Left, Right |
 | On a budget tab: its menu (close, move to the other pane, split) | Shift+F10 or the menu key (or a right-click) | Shift+F10 or the menu key (or a right-click) |
+| Open the category or account in its own tab (also a right-click, or a middle click) | Shift+Cmd+Down | Ctrl+Shift+Down |
 | Split Right (split already: go to the other pane) | Shift+Cmd+\\ | Ctrl+Shift+\\ |
 | Undo, Redo (in a text field: its typing) | Cmd+Z, Shift+Cmd+Z | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z |
 | Cut, Copy, Paste cells (tab-separated, like a spreadsheet; with whole rows selected, the rows with everything on them, below) | Cmd+X, Cmd+C, Cmd+V | Ctrl+X, Ctrl+C, Ctrl+V |
@@ -2610,7 +2623,15 @@ spec (a preset's fields) or the older `"topsheet"`, `"detail"` or `"both"`.
 
 ### Exporting spreadsheets
 
-**File > Export** has three items, each asking where to save with a native Save dialog
+**Working on a budget in other programs.** A budget goes out as a spreadsheet, CSV files or
+JSON, all under **File > Export Spreadsheet, CSV or JSON**. JSON comes back whole: a `.mthd` file is
+itself JSON ([FORMAT.md](FORMAT.md)), so another program can read and change one, and File >
+Open opens it, named `.mthd` or `.json`. A spreadsheet doesn't yet: File > Import Spreadsheet… adds
+its rows as new lines, so a budget's own export brought back into it would count every line
+twice, and the dialog warns of it. To bring changes back from a spreadsheet, import into a new
+tab (the dialog's **a new budget tab**).
+
+**File > Export Spreadsheet, CSV or JSON** has these items, each asking where to save with a native Save dialog
 (in the budget's folder, named after its file or, untitled, its title):
 
 - **Spreadsheet (.xlsx)…** writes one `.xlsx` with a sheet per table: Topsheet, Accounts,
@@ -2621,6 +2642,8 @@ spec (a preset's fields) or the older `"topsheet"`, `"detail"` or `"both"`.
   They start with a UTF-8 byte order mark, so spreadsheet apps read accented letters.
 - **Tab-Delimited Detail…** writes the Detail table alone as tab-delimited text (`.txt`,
   no byte order mark), the shape accounting and payroll importers take.
+- **JSON (.json)…** writes the whole budget exactly as saving it would, under a `.json` name,
+  for a program or script that wants one. Open reads it back.
 
 What the tables hold:
 
@@ -2671,7 +2694,7 @@ open in a tab. The same tables come from the command line:
 
 | Command | Arguments | Returns |
 |---|---|---|
-| `export_budget` | `format` (`"xlsx"`, `"csv"` or `"tsv"`; shows the Save dialog) | `{done, files}`: `done` false when cancelled; `files` the names written |
+| `export_budget` | `format` (`"xlsx"`, `"csv"`, `"tsv"` or `"json"`; shows the Save dialog) | `{done, files}`: `done` false when cancelled; `files` the names written |
 
 ### Importing spreadsheets
 

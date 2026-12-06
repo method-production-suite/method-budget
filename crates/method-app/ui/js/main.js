@@ -75,6 +75,7 @@ import { showStart, closeStart, startMenu, isStartOpen, startAtLaunch, startOnLa
 import { loadHost, isWeb } from './host.js';
 import { readColumnChoices, gridDetailColumns, withColumnMenu } from './columnmenu.js';
 import { moveSelected } from './moverows.js';
+import { isView, keptViews, movedDoc, movedView, samePlace, stripIds } from './viewtabs.js';
 // A review file's close question (comments.js).
 
 // The panes (pane.js): the first is always there, the second once the window
@@ -139,6 +140,7 @@ function makeGrid(pane) {
     onCommit: on((rowKey, colKey, value) => commitCell(rowKey, colKey, value)),
     onCommitMany: on((rowKeys, colKey, value) => commitMany(rowKeys, colKey, value)),
     onActivate: on((rowKey) => drillDown(rowKey)),
+    onActivateAside: on((rowKey, opts) => openInNewTab(rowKey, opts)),
     onEscape: on(() => goUp()),
     onSelect: on((keys) => selectionChanged(keys)),
     onClearCells: on((cells) => clearCells(cells)),
@@ -259,6 +261,7 @@ function applyHere(view, opts = {}) {
     if (state.doc !== null) leaveTab();
     opts = { ...enterTab(view.doc), ...opts };
     switched = true;
+    if (P().views.length) drawStrips(); // which of its tabs is in front is known now
     // Split view: the budget's account on screen in Rust may be the one the
     // other pane last showed; this pane asks for its own, then draws.
     if (refocus(view, opts)) return;
@@ -460,6 +463,8 @@ function render(opts = {}) {
     renderPanel();
   }
   renderFooterNow();
+  // A view tab is named after where it is.
+  if (P().views.length) drawStrips();
 }
 
 // ---------------------------------------------------------------------------
@@ -925,6 +930,7 @@ async function openAccount(ti, ai, rowKey = null, col = 'description') {
   const target = { ti, ai };
   opening = target;
   const pane = P();
+  const tab = frontTab(pane);
   let v;
   try {
     v = await invoke('focus_account', { category: c.cat.code, ti, account: a.code, ai });
@@ -934,7 +940,8 @@ async function openAccount(ti, ai, rowKey = null, col = 'description') {
   } finally {
     if (opening === target) opening = null;
   }
-  if (!v || !v.account) return;
+  // Another tab came to the front meanwhile: it keeps its own place.
+  if (!v || !v.account || frontTab(pane) !== tab) return;
   // Another pane became the target meanwhile: this pane still opens it.
   if (pane !== cur) {
     withPane(pane, () => landAccount(v, c, rowKey, col));
@@ -961,6 +968,13 @@ function goDown() {
   if (state.level === 'details') return;
   const r = grid.cursorRow();
   if (r && r.activatable) drillDown(r.key);
+}
+
+/** Opens the category or account under the cursor in a new tab. */
+function newTabHere() {
+  if (state.level === 'details') return;
+  const r = grid.cursorRow();
+  if (r && r.activatable) openInNewTab(r.key);
 }
 
 /** Next (1) or previous (-1) account's lines, across categories, wrapping around. */
@@ -1357,11 +1371,24 @@ function setTabs(tabs) {
 
 /** Remembers where this tab was left, to come back to it. */
 function leaveTab() {
+  const pane = P();
+  const view = frontView(pane);
+  const turning = pane.turning !== null;
+  pane.viewId = null;
+  pane.turning = null;
   if (!state.tabs.some((t) => t.id === state.doc)) {
-    P().tabMemory.delete(state.doc); // closed
+    pane.tabMemory.delete(state.doc); // closed
     return;
   }
-  P().tabMemory.set(state.doc, whereHere());
+  if (view) {
+    if (!turning) view.at = whereHere();
+    // The footer's counters are the budget's, whichever of its tabs is in front.
+    const own = pane.tabMemory.get(state.doc);
+    if (own) own.changes = state.changes;
+    return;
+  }
+  // (On the way back to the budget's own tab, its place is remembered still.)
+  if (!turning) pane.tabMemory.set(state.doc, whereHere());
 }
 
 /** Where the pane in use is: its level, category, account, cursor, scroll. */
@@ -1386,24 +1413,196 @@ function whereHere() {
 function enterTab(doc) {
   state.doc = doc;
   state.selection = null;
-  const m = P().tabMemory.get(doc);
+  const pane = P();
+  const m = pane.tabMemory.get(doc);
+  // One of its views (viewtabs.js), when that is what was picked.
+  const view = viewOf(pane, pane.pendingView);
+  if (view && view.doc === doc) {
+    pane.pendingView = null;
+    pane.viewId = view.id;
+    state.changes = m ? m.changes : null;
+    if (!m) pane.tabMemory.set(doc, { ...TOPSHEET, changes: null });
+    setPlace(view.at);
+    return { ...placeOpts(view.at), ...(m ? {} : { fresh: true }) };
+  }
   if (!m) {
     resetNav();
     state.changes = null;
     return { focusKey: 't0', resetSelection: true, fresh: true };
   }
-  P().tabMemory.delete(doc);
+  pane.tabMemory.delete(doc);
+  setPlace(m);
+  state.changes = m.changes;
+  return placeOpts(m);
+}
+
+// Where a budget not seen yet is (as whereHere gives a place).
+const TOPSHEET = { level: 'topsheet', cat: null, acct: null, memory: {}, cursor: 't0', col: null, scroll: null };
+
+/** Puts the pane in use at place `m` (whereHere); drawing it is the caller's. */
+function setPlace(m) {
   state.level = m.level;
   state.cat = m.cat;
   state.acct = m.acct;
-  state.memory = m.memory;
-  state.changes = m.changes;
-  return { focusKey: m.cursor, focusCol: m.col, resetSelection: true, scroll: m.scroll };
+  state.memory = { ...m.memory };
+}
+
+/** Options for drawing place `m`: its cursor and scroll. */
+function placeOpts(m) {
+  const cursor = m.first ? { focusFirst: true } : { focusKey: m.cursor };
+  return { ...cursor, focusCol: m.col, resetSelection: true, scroll: m.scroll };
+}
+
+// ---------------------------------------------------------------------------
+// A category or account in a tab of its own (viewtabs.js)
+
+let lastView = 0; // view ids count down from -1
+
+/** View `id` of `pane`, or null. */
+function viewOf(pane, id) {
+  return (pane && id !== null && pane.views.find((v) => v.id === id)) || null;
+}
+
+/** The view in front in `pane`, or null when a budget's own tab is. */
+function frontView(pane) {
+  return viewOf(pane, pane.viewId);
+}
+
+/** The tab in front in `pane`: a view's id, or a budget's. */
+function frontTab(pane) {
+  return frontView(pane) ? pane.viewId : pane.st.doc;
+}
+
+/** What view `v`'s tab says: the account or category it shows. */
+function viewLabel(pane, v) {
+  if (pane.st.doc !== v.doc || !pane.st.ix) return v.label;
+  const at = v.id === pane.viewId && pane.turning === null ? pane.st : v.at;
+  const entry = at.level !== 'topsheet' && at.cat ? findCategory(pane.st.ix, at.cat.code, at.cat.ti) : null;
+  if (!entry) return t('tabs.topsheet');
+  const accts = entry.cat.accounts || [];
+  const acct = at.level === 'details' && at.acct ? accts.find((a) => a.code === at.acct.code) : null;
+  const it = acct || entry.cat;
+  return `${it.code} ${it.name}`.trim();
+}
+
+/**
+ * Opens row `rowKey` (a category on the topsheet, an account in its list) in
+ * a tab of its own: in front, or `behind` the one in front. One open there
+ * already comes to the front instead.
+ */
+function openInNewTab(rowKey, { behind = false } = {}) {
+  const pane = P();
+  const at = placeOfRow(rowKey);
+  if (!at) return;
+  let v = pane.views.find((x) => x.doc === state.doc && samePlace(x.id === pane.viewId ? pane.st : x.at, at));
+  if (!v) {
+    lastView -= 1;
+    v = { id: lastView, doc: state.doc, at, label: '' };
+    v.label = viewLabel(pane, v);
+    pane.views.push(v);
+    drawStrips();
+  }
+  if (behind) announce(t('main.opened_behind', { label: v.label }));
+  else switchTo(v.id, { pane });
+}
+
+/** The place a topsheet or account-list row opens, or null. */
+function placeOfRow(rowKey) {
+  const n = Number(rowKey.slice(1));
+  if (state.level === 'topsheet') {
+    const c = state.ix.cats.find((x) => x.ti === n);
+    if (!c) return null;
+    return { ...TOPSHEET, level: 'accounts', cat: { code: c.cat.code, ti: n }, memory: { topsheet: rowKey }, cursor: 'a0' };
+  }
+  if (state.level !== 'accounts') return null;
+  const c = findCategory(state.ix, state.cat.code, state.cat.ti);
+  const a = c && (c.cat.accounts || [])[n];
+  if (!a) return null;
+  return {
+    ...TOPSHEET,
+    level: 'details',
+    cat: { code: c.cat.code, ti: c.ti },
+    acct: { code: a.code, ai: n },
+    memory: { topsheet: `t${c.ti}`, accounts: rowKey },
+    first: true,
+    col: 'description',
+  };
+}
+
+/**
+ * Turns `pane` to tab `id` of the budget it shows already: one of its views,
+ * or the budget's own tab. An account's lines are fetched first.
+ */
+async function turnTo(pane, id) {
+  const doc = pane.st.doc;
+  const view = viewOf(pane, id);
+  if (view ? view.doc !== doc : id !== doc) return;
+  // Where the tab in front is left (unless it was still on its way there).
+  if (pane.turning === null) {
+    const here = withPane(pane, () => whereHere());
+    const from = frontView(pane);
+    if (from) from.at = here;
+    else pane.tabMemory.set(doc, here);
+  }
+  const m = view ? view.at : pane.tabMemory.get(doc) || TOPSHEET;
+  const turn = {};
+  pane.turning = turn;
+  pane.viewId = view ? view.id : null;
+  drawStrips();
+  let got = null;
+  if (m.level === 'details' && m.cat && m.acct) {
+    try {
+      got = await invoke('focus_account', { doc, category: m.cat.code, ti: m.cat.ti, account: m.acct.code, ai: m.acct.ai });
+    } catch (e) {
+      if (pane.turning === turn) pane.turning = null;
+      toast(e);
+      return;
+    }
+  }
+  // Another tab was picked meanwhile.
+  if (pane.turning !== turn || pane.st.doc !== doc) return;
+  pane.turning = null;
+  withPane(pane, () => {
+    const leaving = state.level === 'details';
+    if (!view) pane.tabMemory.delete(doc);
+    setPlace(m);
+    state.selection = null;
+    closeMenu();
+    const opts = placeOpts(m);
+    if (got) {
+      apply(got, { ...opts, cmd: 'focus_account', pane });
+      return;
+    }
+    render(opts);
+    pane.host.scrollTop = m.scroll ? m.scroll.top : 0;
+    pane.host.scrollLeft = m.scroll ? m.scroll.left : 0;
+    // No account on screen: later views leave its rows out.
+    if (leaving) act('focus_account', {}, { quiet: true });
+  });
+}
+
+/** Closes view `id` (only the tab: the budget stays as it is). */
+async function closeView(id, pane) {
+  if (!viewOf(pane, id)) return;
+  if (frontTab(pane) === id) {
+    if (pane !== target) setTarget(pane);
+    if (grid.editor) grid.commitEdit(null);
+    // The tab at its left: another view of the budget, or its own tab.
+    const ids = paneStrip(pane);
+    await turnTo(pane, ids[ids.indexOf(id) - 1]);
+  }
+  pane.views = pane.views.filter((v) => v.id !== id);
+  if (pane.viewId === id) pane.viewId = null;
+  if (pane.pendingView === id) pane.pendingView = null;
+  drawStrips();
+  grid.focus();
 }
 
 // The tab on its way to the front, so Ctrl+Tab pressed again before it
 // arrives steps on from there.
 let switching = null;
+// switch_tab calls on their way.
+let docSwitches = 0;
 
 /**
  * Brings budget `id`'s tab to the front. `keepFocus`: the tab strip keeps the
@@ -1411,16 +1610,33 @@ let switching = null;
  * becomes the target); without one, the tab comes forward where it is.
  */
 async function switchTo(id, { keepFocus = false, pane = null } = {}) {
-  if (typeof id !== 'number' || !state.tabs.some((t) => t.id === id)) return;
+  // A view (viewtabs.js): its budget, in the pane it is in.
+  if (isView(id)) pane = panes.find((p) => viewOf(p, id)) || null;
+  const view = viewOf(pane, id);
+  const doc = view ? view.doc : id;
+  if (typeof id !== 'number' || !state.tabs.some((t) => t.id === doc)) return;
   if (pane && pane !== target) setTarget(pane);
-  if (id === (switching === null ? state.doc : switching)) {
+  if (id === (switching === null ? frontTab(target) : switching)) {
     if (keepFocus) target.strip.focus(id);
     return;
   }
   if (grid.editor) grid.commitEdit(null);
   switching = id;
+  const where = target;
   try {
-    await act('switch_tab', pane && isSplit() ? { doc: id, pane: pane.index } : { doc: id });
+    // Another tab of the budget on screen needs no switch in Rust, unless
+    // one is on its way.
+    if (docSwitches > 0 || state.doc !== doc || (!view && !frontView(where))) {
+      where.pendingView = view ? id : null;
+      docSwitches += 1;
+      try {
+        await act('switch_tab', pane && isSplit() ? { doc, pane: pane.index } : { doc });
+      } finally {
+        docSwitches -= 1;
+        if (where.pendingView === id) where.pendingView = null;
+      }
+    }
+    if (switching === id && target.st.doc === doc && frontTab(target) !== id) await turnTo(target, id);
   } finally {
     if (switching === id) switching = null;
   }
@@ -1430,9 +1646,9 @@ async function switchTo(id, { keepFocus = false, pane = null } = {}) {
 
 /** The next (1) or previous (-1) tab of the target pane, wrapping round. */
 function stepTab(delta) {
-  const ids = paneTabs(target);
+  const ids = paneStrip(target);
   const n = ids.length;
-  const from = switching === null ? state.doc : switching;
+  const from = switching === null ? frontTab(target) : switching;
   const i = ids.indexOf(from);
   if (n < 2 || i < 0) return;
   switchTo(ids[(i + delta + n) % n], { keepFocus: tabsHaveFocus(), pane: target });
@@ -1440,7 +1656,7 @@ function stepTab(delta) {
 
 /** The target pane's tab at place `i` (Cmd+1, Cmd+2). */
 function tabAt(i) {
-  const id = paneTabs(target)[i];
+  const id = paneStrip(target)[i];
   if (id !== undefined) switchTo(id, { keepFocus: tabsHaveFocus(), pane: target });
 }
 
@@ -1449,8 +1665,20 @@ function tabsHaveFocus() {
   return panes.some((p) => p && p.strip && p.strip.hasFocus());
 }
 
-/** Moves budget `id`'s tab to place `to` (in `pane`'s strip, split). */
-async function moveTab(id, to, pane = target) {
+/**
+ * Moves tab `id` to place `to` in `pane`'s strip, or by `step` places: a
+ * budget's tab with its views, a view among its budget's.
+ */
+async function moveTab(id, to, pane = target, step = 0) {
+  const docs = paneTabs(pane);
+  if (isView(id)) {
+    pane.views = movedView(docs, pane.views, id, to, step);
+    drawStrips();
+    pane.strip.focus(id);
+    return;
+  }
+  to = movedDoc(docs, pane.views, id, to, step);
+  if (to === null) return;
   try {
     if (isSplit()) {
       await call('move_tab_in_pane', { pane: pane.index, doc: id, to });
@@ -1509,7 +1737,8 @@ function unsavedDialog(name) {
  * decisions.md, entry 65); with the start window's box turned off, the last
  * tab closes the window instead, which asks about unsaved changes in Rust.
  */
-async function closeTab(id = state.doc, pane = target) {
+async function closeTab(id = frontTab(target), pane = target) {
+  if (isView(id)) return closeView(id, pane);
   // Split, with the budget in the other pane too: only this tab goes.
   const both = isSplit() && panes.every((p) => paneTabs(p).includes(id));
   const last = state.tabs.length <= 1 && !both;
@@ -2097,6 +2326,7 @@ const COMMANDS = {
   'go.topsheet': () => goTo('topsheet'),
   'go.up': goUp,
   'go.down': goDown,
+  'go.new_tab': newTabHere,
   'go.next_account': () => stepAccount(1),
   'go.prev_account': () => stepAccount(-1),
   'view.toggle_panel': togglePanel,
@@ -2273,12 +2503,13 @@ function goToChange(go) {
   jumpTo({ ti: go.ti, ai: go.ai, account: go.account, row_id: go.row_id, field: go.field || null });
 }
 
-// File > Export: an Excel workbook, CSV files or tab-delimited detail. Rust
+// File > Export: an Excel workbook, CSV files, tab-delimited detail or JSON. Rust
 // shows the Save dialog and writes the files (src/export.rs).
 Object.assign(COMMANDS, {
   'file.export_xlsx': () => doExport('xlsx'),
   'file.export_csv': () => doExport('csv'),
   'file.export_tsv': () => doExport('tsv'),
+  'file.export_json': () => doExport('json'),
 });
 
 /** Exports the budget on screen (after any queued edits) as `format`. */
@@ -2754,17 +2985,32 @@ function paneFront(pane) {
   return info ? info.front : null;
 }
 
-/** Each pane's strip draws its own tabs, its budget in front marked. */
+/** Every tab id in `pane`'s strip, in order: its budgets, each followed by its views. */
+function paneStrip(pane) {
+  return stripIds(paneTabs(pane), pane.views);
+}
+
+/** Each pane's strip draws its own tabs, the one in front marked. */
 function drawStrips() {
   for (const p of panes) {
     if (!p || !p.strip) continue;
     if (p.index === 1 && !isSplit()) continue;
+    // A budget closed, or moved to the other pane, takes its views along.
+    p.views = keptViews(paneTabs(p), p.views);
     const front = paneFront(p);
+    const view = frontView(p);
     const byId = new Map(state.tabs.map((t) => [t.id, t]));
-    const list = paneTabs(p)
-      .map((id) => byId.get(id))
-      .filter(Boolean)
-      .map((t) => ({ ...t, active: t.id === front }));
+    const list = [];
+    for (const id of paneTabs(p)) {
+      const tab = byId.get(id);
+      if (!tab) continue;
+      list.push({ ...tab, active: id === front && !(view && view.doc === id) });
+      for (const v of p.views) {
+        if (v.doc !== id) continue;
+        v.label = viewLabel(p, v);
+        list.push({ id: v.id, label: v.label, budget: tab.label, view: true, active: id === front && v === view });
+      }
+    }
     p.strip.render(list);
   }
 }
@@ -2824,7 +3070,17 @@ function setLayout(info) {
 function mergePanes() {
   const [first, second] = panes;
   const fromSecond = target === second;
-  const now = (p) => (p && p.st.doc !== null ? [p.st.doc, withPane(p, () => whereHere())] : null);
+  // With a view in front (viewtabs.js), where the pane is is the view's
+  // place; the budget's own is remembered.
+  const now = (p) => {
+    if (!p || p.st.doc === null) return null;
+    const here = p.turning === null ? withPane(p, () => whereHere()) : null;
+    const view = frontView(p);
+    if (view && here) view.at = here;
+    const own = view ? p.tabMemory.get(p.st.doc) : here;
+    return own ? [p.st.doc, own] : null;
+  };
+  const showing = frontView(fromSecond ? second : first);
   const order = fromSecond ? [first, second] : [second, first]; // the later wins
   const merged = new Map();
   for (const p of order) if (p) for (const [doc, m] of p.tabMemory) merged.set(doc, m);
@@ -2833,11 +3089,14 @@ function mergePanes() {
     if (n) merged.set(n[0], n[1]);
   }
   first.tabMemory = merged;
+  if (second) first.views = [...first.views, ...second.views];
+  Object.assign(first, { viewId: null, turning: null, pendingView: showing ? showing.id : null });
   // The first pane takes up the target's budget from there.
   first.st.doc = null;
   layoutPanes(first, null);
   if (second) {
     second.tabMemory.clear();
+    Object.assign(second, { views: [], viewId: null, turning: null, pendingView: null });
     Object.assign(second.st, { doc: null, view: null, ix: null, level: 'topsheet', cat: null, acct: null, selection: null, memory: {}, changes: null });
   }
   adoptTarget(first);
@@ -2997,7 +3256,7 @@ function stripHandlers(pane) {
       setTarget(pane);
       doNew();
     },
-    move: (id, to) => moveTab(id, to, pane),
+    move: (id, to, { step = 0 } = {}) => moveTab(id, to, pane, step),
     moveToOther: (id, to) => moveToOtherPane(id, pane, to),
     menu: (id, at) => tabMenu(id, pane, at),
   };
@@ -3033,6 +3292,10 @@ async function closeSplit() {
  */
 async function moveToOtherPane(id, from = target, to = null) {
   if (!isSplit()) return;
+  if (isView(id)) {
+    toast(t('main.view_tab_stays'));
+    return;
+  }
   const into = panes[1 - from.index];
   if (paneTabs(from).length < 2) {
     toast(t('main.a_pane_s_only_tab'));
@@ -3040,24 +3303,35 @@ async function moveToOtherPane(id, from = target, to = null) {
   }
   if (grid.editor) grid.commitEdit(null);
   // It comes up in the other pane where it was in this one.
-  const m = from.st.doc === id ? withPane(from, () => whereHere()) : from.tabMemory.get(id);
+  const m = from.st.doc === id && !frontView(from) ? withPane(from, () => whereHere()) : from.tabMemory.get(id);
   if (m && into.st.doc !== id) into.tabMemory.set(id, m);
-  await act('move_to_pane', { doc: id, from: from.index, to: typeof to === 'number' ? to : null });
+  // Dropped among the other strip's tabs, views included: its place among the budgets.
+  const at = typeof to === 'number' ? paneStrip(into).slice(0, to).filter((x) => !isView(x)).length : null;
+  // Its views go with it (viewtabs.js).
+  const views = from.views.filter((v) => v.doc === id);
+  await act('move_to_pane', { doc: id, from: from.index, to: at });
   from.tabMemory.delete(id);
+  if (views.length && !paneTabs(from).includes(id) && paneTabs(into).includes(id)) {
+    into.views = [...into.views, ...views.filter((v) => !into.views.includes(v))];
+    drawStrips();
+  }
   grid.focus();
 }
 
 /** A tab's right-click menu: close it, move it to the other pane, split or merge. */
 function tabMenu(id, pane, at) {
+  const view = viewOf(pane, id);
   const lone = paneTabs(pane).length < 2;
   const items = [{ label: t('main.close_tab'), shortcut: shortcutText('file.close_tab'), run: () => closeTab(id, pane) }, { separator: true }];
   if (isSplit()) {
-    items.push({
-      label: t('main.move_to_other_pane'),
-      title: lone ? t('main.lone_tab_cant_move') : t('main.show_in_other_pane'),
-      disabled: lone,
-      run: () => moveToOtherPane(id, pane),
-    });
+    if (!view) {
+      items.push({
+        label: t('main.move_to_other_pane'),
+        title: lone ? t('main.lone_tab_cant_move') : t('main.show_in_other_pane'),
+        disabled: lone,
+        run: () => moveToOtherPane(id, pane),
+      });
+    }
     items.push({ label: t('main.close_split'), run: () => closeSplit() });
   } else {
     items.push({
@@ -3065,8 +3339,8 @@ function tabMenu(id, pane, at) {
       shortcut: shortcutText('view.split_right'),
       title: t('main.show_this_budget_in_a'),
       run: async () => {
-        if (id !== state.doc) await switchTo(id, { pane });
-        if (state.doc === id) splitRight();
+        if (id !== frontTab(pane)) await switchTo(id, { pane });
+        if (frontTab(pane) === id) splitRight();
       },
     });
   }
@@ -3193,11 +3467,12 @@ function webFileMenu() {
       ],
     },
     {
-      label: t('main.export'),
+      label: t('menu.bar.export'),
       items: [
         item('file.export_xlsx', t('menu.file.export_xlsx')),
         item('file.export_csv', t('menu.file.export_csv')),
         item('file.export_tsv', t('menu.file.export_tsv')),
+        item('file.export_json', t('menu.file.export_json')),
         item('file.export_setup_lists', t('menu.file.export_setup_lists')),
         item('file.export_setup_pack', t('main.web_file_export_setup_pack')),
       ],

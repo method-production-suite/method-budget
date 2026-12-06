@@ -212,6 +212,26 @@ button {
   border-color: var(--border);
 }
 
+/* A category or account in a tab of its own: beside its budget's tab, and
+   plainer. */
+.doc-tab.is-view {
+  max-width: 180px;
+}
+
+.doc-tab.is-view .doc-tab-btn {
+  padding-left: 8px;
+}
+
+.doc-tab.is-view:not(.is-active, .drop-before)::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 7px;
+  width: 1px;
+  background: var(--border);
+}
+
 .doc-tab-btn {
   appearance: none;
   display: flex;

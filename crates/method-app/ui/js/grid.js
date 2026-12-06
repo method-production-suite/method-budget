@@ -32,6 +32,8 @@
 //            onClearCells(cells)                    Backspace/Delete on a range of
 //                                                   editable cells [{ rowKey, colKey }]
 //            onActivate(rowKey)                     Enter / double-click on an activatable row
+//            onActivateAside(rowKey, { behind })    the same in a new tab: Cmd (Ctrl)+double-click,
+//                                                   or a middle click (behind the one in front)
 //            onEscape()                             Escape with nothing to cancel
 //            onSelect(rowKeys)                      cursor or selection changed
 //            onTabOut(dir)                          Shift+Tab (dir -1) at the first cell;
@@ -175,6 +177,7 @@ export class Grid {
 
     this.table.addEventListener('mousedown', (e) => this.onMouseDown(e));
     this.table.addEventListener('dblclick', (e) => this.onDoubleClick(e));
+    this.table.addEventListener('auxclick', (e) => this.onMiddleClick(e));
     this.hostWidth = null; // the host's size, kept by the observer below
     this.hostHeight = null;
     this.scrollQueued = false;
@@ -1447,6 +1450,8 @@ export class Grid {
   onMouseDown(e) {
     // Control-click on a Mac is a right-click: the context menu (context.js)
     // moves the cursor itself, and keeps a selection it falls inside.
+    // The middle button opens (onMiddleClick): no scroll mode on Windows.
+    if (e.button === 1 && this.opensAside(e)) e.preventDefault();
     if (e.button !== 0 || (isMac && e.ctrlKey)) return;
     if (this.editor && e.target === this.editor.input) return;
     const h = this.hit(e);
@@ -1457,9 +1462,30 @@ export class Grid {
     this.setCursor(h.nav, h.col, { extend: e.shiftKey, toggle: !e.shiftKey && hasMod(e) });
   }
 
+  /** The row a middle click opens in a new tab, or null. */
+  opensAside(e) {
+    const h = this.hit(e);
+    return h && h.row.activatable && this.h.onActivateAside ? h.row : null;
+  }
+
+  onMiddleClick(e) {
+    if (e.button !== 1) return;
+    const row = this.opensAside(e);
+    if (!row) return;
+    e.preventDefault();
+    if (this.editor) this.commitEdit(null);
+    this.h.onActivateAside(row.key, { behind: true });
+  }
+
   onDoubleClick(e) {
     const h = this.hit(e);
     if (!h || this.editor) return;
+    // With Cmd (Ctrl) held, in a new tab. The two clicks it is made of have
+    // each changed the selection and changed it back.
+    if (hasMod(e) && h.row.activatable && this.h.onActivateAside) {
+      this.h.onActivateAside(h.row.key, { behind: false });
+      return;
+    }
     // A column marked editOnDoubleClick edits its cell in place even on a row
     // that double-click otherwise opens (the code and name on the topsheet
     // and account list).

@@ -14,8 +14,11 @@
 // handlers) makes each. A tab dragged onto the other pane's strip moves to
 // that pane, where it was dropped.
 //
+// A category or account in a tab of its own (viewtabs.js) is drawn as a tab
+// too, after its budget's: `view` is true, `budget` its budget's label.
+//
 // main.js owns what the buttons do: createTabStrip(host, { switchTo(id,
-// opts), close(id), add(), move(id, to), moveToOther(id, to), menu(id,
+// opts), close(id), add(), move(id, to, { step }), moveToOther(id, to), menu(id,
 // at) }) returns { render(tabs), focus(id), hasFocus(), host }; render
 // draws the list Rust sends with every view (src/docs.rs, TabInfo), each
 // tab's `active` meaning in front in this strip.
@@ -33,6 +36,7 @@ const DRAG_START_PX = 5;
 const strips = [];
 
 function ariaLabel(tab) {
+  if (tab.view) return t('tabs.aria_view', { label: tab.label, budget: tab.budget });
   const parts = [tab.label];
   if (tab.dirty) parts.push(t('tabs.aria_unsaved'));
   if (tab.conflict) parts.push(t('tabs.aria_changed_outside'));
@@ -40,6 +44,7 @@ function ariaLabel(tab) {
 }
 
 function tooltip(tab) {
+  if (tab.view) return t('tabs.view_tip', { label: tab.label, budget: tab.budget });
   const lines = [tab.title && tab.title !== tab.label ? t('tabs.label_title', { label: tab.label, title: tab.title }) : tab.label, tab.path || t('tabs.not_saved_yet')];
   if (tab.dirty) lines.push(t('tabs.unsaved_changes'));
   if (tab.conflict) lines.push(t('tabs.changed_outside_tip'));
@@ -190,6 +195,7 @@ export function createTabStrip(host, handlers) {
     const cls = ['doc-tab'];
     if (tab.active) cls.push('is-active');
     if (tab.dirty) cls.push('is-dirty');
+    if (tab.view) cls.push('is-view');
     const wrap = el('div', { class: cls.join(' '), attrs: { role: 'presentation' }, data: { doc: tab.id } }, btn, close);
     // Middle-click closes, as in browsers (and keeps Windows from starting
     // its scroll mode).
@@ -228,7 +234,7 @@ export function createTabStrip(host, handlers) {
       if (to === null) return;
       e.preventDefault();
       e.stopPropagation();
-      if (to >= 0 && to < ids.length) ctx.move(id, to);
+      if (to >= 0 && to < ids.length) ctx.move(id, to, { step: to - i });
       return;
     }
     if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
