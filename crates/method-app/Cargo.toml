@@ -40,7 +40,7 @@ tauri-plugin-dialog = "=2.8.4"
 # The suite's shared updater (method-production-suite/method-libs), pinned to a
 # full commit: the check, the download and its minisign signature, the Mac
 # bundle swap and restart, and the update policy (src/updater.rs).
-method-update = { git = "https://github.com/method-production-suite/method-libs", rev = "fa7d430e17b56f0776b9bb64396cdc90e251230f" }
+method-update = { git = "https://github.com/method-production-suite/method-libs", rev = "02d8dac9a8c2049d576b310fcc85ace5cb80a3b1" }
 # Release plumbing shared with the release tooling: versions, release notes
 # (What's New), the updater key's shape. No dependencies of its own.
 method-release = { path = "../method-release" }

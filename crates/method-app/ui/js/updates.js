@@ -6,7 +6,9 @@
 //
 // Nothing here is a modal while you work: an automatic check is silent
 // until an update is ready, and a check from Help > Check for Updates
-// answers in the indicator for a few seconds. What's New opens only at the
+// answers in the indicator for a few seconds. On Windows and Linux, where the
+// app installs nothing, the indicator says a newer version is out, and its
+// button opens the download page (Rust knows the address). What's New opens only at the
 // start, after any other start-up question.
 //
 // Release notes arrive as plain text pieces (title, headline, sections of
@@ -27,17 +29,18 @@ export const TEXT = {
   downloading: t('updates.downloading'),
   ready: t('updates.ready'),
   installing: t('updates.installing'),
+  download: t('updates.download'),
   current: t('updates.current'),
   failed: t('updates.failed'),
   // A manifest with no build for this computer (an Intel Mac before releases
-  // were universal again in 0.6, or anything that isn't a Mac).
+  // were universal again in 0.6).
   'no-build': t('updates.no_build'),
   'install-failed': t('updates.install_failed'),
   // The new copy's code signature isn't this app's: not installed.
   'install-refused': t('updates.install_refused'),
 };
 
-const PHASES = new Set(['idle', 'checking', 'downloading', 'ready', 'installing']);
+const PHASES = new Set(['idle', 'checking', 'downloading', 'ready', 'installing', 'available']);
 
 /** A status from Rust, or null when it isn't one (src/updater.rs, Status). */
 export function readStatus(s) {
@@ -46,7 +49,7 @@ export function readStatus(s) {
     phase: s.phase,
     version: typeof s.version === 'string' ? s.version : null,
     manual: s.manual === true,
-    said: typeof s.said === 'string' && Object.hasOwn(TEXT, s.said) ? s.said : null,
+    said: typeof s.said === 'string' && s.said !== 'download' && Object.hasOwn(TEXT, s.said) ? s.said : null,
     automatic: s.automatic !== false,
   };
 }
@@ -68,6 +71,13 @@ export function view(status, said) {
       };
     case 'installing':
       return { hidden: false, text: '', button: { label: TEXT.installing, disabled: true }, tip: '' };
+    case 'available':
+      return {
+        hidden: false,
+        text: said === 'failed' ? TEXT.failed : t('updates.available', { version: v }),
+        button: { label: TEXT.download, disabled: false },
+        tip: t('updates.available_tip'),
+      };
     case 'checking':
     case 'downloading':
       if (status.manual) return { hidden: false, text: TEXT[status.phase], button: null, tip: '' };
@@ -81,10 +91,10 @@ export function view(status, said) {
 
 /**
  * The toolbar indicator. `box` holds `text` and `button`; `onRestart()` runs
- * on a click of the ready button. `timers` is { setTimeout, clearTimeout }
+ * on a click of the ready button, `onDownload()` on a click of Download. `timers` is { setTimeout, clearTimeout }
  * (the window's, or the harness's clock). Returns { apply(status), state() }.
  */
-export function createIndicator({ box, text, button, onRestart, timers = window }) {
+export function createIndicator({ box, text, button, onRestart, onDownload, timers = window }) {
   let status = readStatus({ phase: 'idle' });
   let said = null;
   let sayTimer = null;
@@ -122,7 +132,9 @@ export function createIndicator({ box, text, button, onRestart, timers = window 
   }
 
   button.addEventListener('click', () => {
-    if (!button.disabled) onRestart();
+    if (button.disabled) return;
+    if (status.phase === 'available') onDownload();
+    else onRestart();
   });
   draw();
   return { apply, state: () => ({ status, said, view: view(status, said) }) };
@@ -194,6 +206,7 @@ export function initUpdates(ctx) {
           ctx.toast(e);
         }
       },
+      onDownload: () => invoke('update_download').catch((e) => ctx.toast(e)),
     });
     listen('update-status', (s) => indicator.apply(s));
   }

@@ -2,4 +2,4 @@
 # scripts/check-crate-ages.py, one "URL COMMIT  # reason" per line. A package passes only when
 # Cargo.toml pins it with rev = that full 40-character commit (and Cargo.lock agrees). Add a
 # commit only after reviewing it; moving a rev in Cargo.toml means moving its line here.
-https://github.com/method-production-suite/method-libs fa7d430e17b56f0776b9bb64396cdc90e251230f   # method-update, the suite's updater
+https://github.com/method-production-suite/method-libs 02d8dac9a8c2049d576b310fcc85ace5cb80a3b1   # method-update, the suite's updater

@@ -1591,6 +1591,7 @@ pub fn run() {
             // Updates, release notes and What's New (src/updater.rs)
             crate::updater::update_status,
             crate::updater::update_restart,
+            crate::updater::update_download,
             crate::updater::whats_new,
             crate::updater::release_notes,
             // Help > Licenses and Notices (src/help.rs)

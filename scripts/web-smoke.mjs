@@ -685,6 +685,33 @@ async function main() {
     }
     console.log('web-smoke: the live changes notice says what they send and sends nothing');
 
+    // 4x. The update indicator where the app installs nothing (Windows and
+    // Linux; decisions.md, entry 108): a newer version, and a button that
+    // asks for the download page, never a restart.
+    const notice = await evaluate(`import('./js/updates.js').then((m) => {
+      const [box, text, button] = ['div', 'span', 'button'].map((t) => document.createElement(t));
+      const did = [];
+      const timers = { setTimeout: () => 1, clearTimeout() {} };
+      const i = m.createIndicator({ box, text, button, timers, onRestart: () => did.push('restart'), onDownload: () => did.push('download') });
+      const shown = () => (box.hidden ? null : [text.hidden ? '' : text.textContent, button.hidden ? null : button.textContent]);
+      const out = [shown()];
+      i.apply({ phase: 'available', version: '0.11.0', manual: false, said: null, automatic: true });
+      out.push(shown());
+      button.click();
+      i.apply({ phase: 'available', version: '0.11.0', said: 'failed' });
+      out.push(shown());
+      i.apply({ phase: 'ready', version: '0.11.0' });
+      out.push(shown());
+      button.click();
+      return { out, did };
+    })`);
+    const wantNotice = {
+      out: [null, ['Method Budget 0.11.0 is available', 'Download'], ['Couldn’t check for updates', 'Download'], ['', 'Update ready: Restart to update']],
+      did: ['download', 'restart'],
+    };
+    if (JSON.stringify(notice) !== JSON.stringify(wantNotice)) fail(`the update notice: ${JSON.stringify(notice)}`);
+    console.log('web-smoke: a newer version is announced with a Download button');
+
     // 4y. A sheet that is in the budget already (decisions.md, entry 107):
     // Import Spreadsheet says its lines would count twice, and Import stays
     // off until that is ticked. The sheet is the sample's own lines as

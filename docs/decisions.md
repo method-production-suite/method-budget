@@ -5750,3 +5750,19 @@ compares each line with the sheet, and a line added twice agrees with the sheet 
   takes `--again` (`--force` is about replacing a file, and doesn't count), and the MCP tool
   `again: true`. A script that imports one sheet into one budget twice now has to say so.
 - **Later**: updating the lines a sheet came from, after a review of every change.
+
+## 108. On Windows and Linux, the app says when there's a new version (2026-12-06, the owner's decision)
+
+The app updates itself on a Mac. On Windows and Linux it couldn't, and it didn't look either: a check
+there was refused before anything was fetched, so nobody heard of a release.
+
+- **It says so, and links.** The same check, on the same schedule (two minutes after the start, then every
+  six hours) and the same switch, now asks whether a newer version is out. If one is, the toolbar says "Method
+  Budget 0.11.0 is available" with a Download button. Nothing is downloaded or run. So a copy on Windows or Linux now
+  makes one small request it didn't make before, which Help > Check for Updates
+  Automatically turns off, as on a Mac.
+- **The version decides nothing but that line.** It isn't signed, so it is read as bare numbers and nothing else in
+  the manifest is read at all. The address is the app's own (`help::DOWNLOAD_PAGE`), opened by Rust; the page only
+  says the button was pressed.
+- **The suite's code does the work**: `Updater::announcing` in method-update (method-libs 02d8dac),
+  the same in every app. On a Mac it changes nothing.
