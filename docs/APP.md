@@ -3810,15 +3810,16 @@ untrusted (a budget file is data from anywhere).
 Tauri crates are pinned to exact versions and move as one set: Dependabot proposes them in a
 `tauri` group of their own, and that pull request also moves the Tauri CLI pin in
 `scripts/install-tauri-cli.sh`, by hand. Like every crate in
-`Cargo.lock`, they must be at least 14 days old when added (`python3 scripts/check-crate-ages.py --only-changed HEAD`).
+`Cargo.lock`, they must be at least 14 days old when added (`python3 -I scripts/check-crate-ages.py --only-changed HEAD`).
 CI checks what a pull request adds, and the whole lock on every push to main and weekly
 (crate-ages.yml), so a young crate that slipped in is caught too.
 `tauri` uses `default-features = false` with only `wry`, `common-controls-v6`, `x11` and
 `dbus` (no asset compression, no runtime ACL changes). The updater is `method-update`, from
 the suite's method-libs repository, pinned to a full commit (`rev = "<40 hex>"`): the
-crate-age check passes it only because that repository is on
-`scripts/crate-age-git-allow.txt` and the pin is a full commit, and `cargo deny` allows it as
-a git source. It brings HTTPS through ureq and rustls with the webpki root list (no native
+crate-age check passes it only because that repository and that commit are on
+`scripts/crate-age-git-allow.txt` (`URL COMMIT`), so moving the pin means moving that line
+too, and `cargo deny` allows the repository as a git source. The check itself is the suite's
+one script, kept in method-libs; CI compares this copy with it. It brings HTTPS through ureq and rustls with the webpki root list (no native
 TLS, no system proxy lookup, no async runtime), minisign-verify, and the gzip and tar
 readers for the `.app.tar.gz`. The release tooling (crates/xtask) adds `minisign`, the crate
 the Tauri CLI signs with, for `sign-update`; it never ships in the app. `method-release` (the workspace's own release plumbing:

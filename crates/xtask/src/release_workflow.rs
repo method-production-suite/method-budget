@@ -106,6 +106,9 @@ mod tests {
         if !runs.contains("--release") {
             return Err("check-crate-ages.py runs without --release".into());
         }
+        if !runs.contains("python3 -I ") {
+            return Err("check-crate-ages.py runs without python3 -I".into());
+        }
         for lock in ["Cargo.lock", "fuzz/Cargo.lock"] {
             if !step.contains(lock) {
                 return Err(format!("the age check leaves out {lock}"));
@@ -134,12 +137,14 @@ mod tests {
 
     #[test]
     fn the_age_check_test_catches_a_weaker_release() {
-        let good = "jobs:\n  check:\n    steps:\n      - name: Ages\n        run: |\n          for lock in Cargo.lock fuzz/Cargo.lock; do\n            python3 scripts/check-crate-ages.py --lock \"$lock\" --release\n          done\n\n  build:\n    needs: check\n    steps:\n      - name: Build\n        run: cargo build\n";
+        let good = "jobs:\n  check:\n    steps:\n      - name: Ages\n        run: |\n          for lock in Cargo.lock fuzz/Cargo.lock; do\n            python3 -I scripts/check-crate-ages.py --lock \"$lock\" --release\n          done\n\n  build:\n    needs: check\n    steps:\n      - name: Build\n        run: cargo build\n";
         assert_eq!(release_age_check(good), Ok(()));
         let no_release = good.replace(" --release", "");
         assert!(release_age_check(&no_release)
             .unwrap_err()
             .contains("--release"));
+        let not_isolated = good.replace(" -I", "");
+        assert!(release_age_check(&not_isolated).unwrap_err().contains("-I"));
         let one_lock = good.replace(" fuzz/Cargo.lock", "");
         assert!(release_age_check(&one_lock)
             .unwrap_err()
@@ -148,6 +153,20 @@ mod tests {
         assert!(release_age_check(&no_needs).unwrap_err().contains("need"));
         let no_step = good.replace("check-crate-ages.py", "something-else.py");
         assert!(release_age_check(&no_step).is_err());
+    }
+
+    /// The other job with the key, run by hand, checks strictly too, before it compiles
+    /// anything and outside the step that holds the key.
+    #[test]
+    fn the_key_check_checks_every_crates_age_first() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../.github/workflows/updater-key-check.yml");
+        let workflow = std::fs::read_to_string(&path).expect("updater-key-check.yml");
+        let ages = workflow
+            .find("run: python3 -I scripts/check-crate-ages.py --release\n")
+            .expect("the strict check");
+        assert!(ages < workflow.find("run: cargo").expect("the build"));
+        assert!(ages < workflow.find("secrets.").expect("the key"));
     }
 
     /// The checksums are signed and that signature is checked, in a release

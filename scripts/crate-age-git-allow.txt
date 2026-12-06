@@ -1,5 +1,5 @@
-# Git repositories whose packages may come from git rather than crates.io, read by
-# scripts/check-crate-ages.py. A package passes only when Cargo.toml pins it with
-# rev = a full 40-character commit (and Cargo.lock agrees). Add a repository here only
-# after reviewing it, with the reason beside it.
-https://github.com/method-production-suite/method-libs   # the suite's shared crates (method-update), SUITE-STANDARDS.md section 6
+# Git commits whose packages may come from git rather than crates.io, read by
+# scripts/check-crate-ages.py, one "URL COMMIT  # reason" per line. A package passes only when
+# Cargo.toml pins it with rev = that full 40-character commit (and Cargo.lock agrees). Add a
+# commit only after reviewing it; moving a rev in Cargo.toml means moving its line here.
+https://github.com/method-production-suite/method-libs fa7d430e17b56f0776b9bb64396cdc90e251230f   # method-update, the suite's updater

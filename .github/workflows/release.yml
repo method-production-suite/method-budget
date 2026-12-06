@@ -87,14 +87,15 @@ jobs:
         # SUITE-STANDARDS.md section 6: no release ships a crate younger than the
         # cooldown, so both locks are checked in full here, before any build or signing
         # step (build and release need this job). With --release it honours only the
-        # security entries in scripts/crate-age-exceptions.txt (a RUSTSEC id in the reason),
+        # security entries in scripts/crate-age-exceptions.txt (a RUSTSEC or GHSA id),
         # never an age-out entry, so no release ships a crate still under the cooldown for
-        # any other reason; a git dependency pinned to a full commit from
-        # scripts/crate-age-git-allow.txt has no publish date and cannot change.
+        # any other reason; a git dependency passes only at a commit listed in
+        # scripts/crate-age-git-allow.txt. -I: a file beside the script must not stand in for
+        # one of Python's own modules.
         run: |
           set -euo pipefail
           for lock in Cargo.lock fuzz/Cargo.lock; do
-            python3 scripts/check-crate-ages.py --lock "$lock" --release
+            python3 -I scripts/check-crate-ages.py --lock "$lock" --release
           done
 
   build:

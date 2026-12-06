@@ -121,7 +121,7 @@ cargo xtask capture-screens                 # retake the pictures
 cargo xtask review-screens --out target/screens/review.html   # and look at what changed
 python3 scripts/site.py                     # the website's "What's new" box follows the notes
 cargo xtask check-version --tag v0.2.0      # what the release workflow checks first
-python3 scripts/check-crate-ages.py --release   # every locked crate 14 days old, bar RUSTSEC fixes (fuzz/Cargo.lock too, with --lock)
+python3 -I scripts/check-crate-ages.py --release   # every locked crate 14 days old, bar RUSTSEC fixes (fuzz/Cargo.lock too, with --lock)
 scripts/check.sh                            # the full local check
 node --test crates/method-app/ui/test/     # the page's pure modules without a browser (check.sh runs it too)
 cargo test --workspace --locked --target x86_64-apple-darwin   # the Mac app's Intel half, under Rosetta (rustup target add x86_64-apple-darwin once)
@@ -323,6 +323,8 @@ the key itself still works without a release (after a change to the signing tool
 before the next tag), run the `updater-key-check` workflow by hand (Actions, or
 `gh workflow run updater-key-check.yml --ref main`; it runs only from main): it signs a
 throwaway archive with the key secret and checks it the same way. The key never leaves GitHub.
+Like a release, it fails while the lock holds a crate that is still ageing out
+(`scripts/crate-age-exceptions.txt`).
 
 ## Hosting
 

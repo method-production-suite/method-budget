@@ -25,7 +25,7 @@ jobs:
           set -euo pipefail
           # fuzz/ is its own workspace with its own lock (fuzz/README.md).
           for lock in Cargo.lock fuzz/Cargo.lock; do
-            python3 scripts/check-crate-ages.py --lock "$lock"
+            python3 -I scripts/check-crate-ages.py --lock "$lock"
           done
   advisories:
     # A new advisory against a crate already in a lock shows up here within a week, even
