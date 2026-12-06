@@ -1222,6 +1222,12 @@ table.grid {
   color: var(--text-muted);
 }
 
+/* A question's list of files: one to a line. */
+.modal-lines {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 .modal-field {
   display: flex;
   flex-direction: column;

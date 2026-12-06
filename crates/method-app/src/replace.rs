@@ -47,11 +47,10 @@ pub fn may_replace<'a, R: Runtime>(
     if names.is_empty() {
         return true;
     }
-    crate::ask::one(
+    crate::ask::replace(
         window,
         crate::i18n::tr("dialog.replace_title"),
         question(&names),
-        crate::i18n::tr("dialog.replace"),
     )
 }
 

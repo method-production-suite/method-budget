@@ -1,6 +1,13 @@
-//! Every question the app asks in a system dialog, and the one rule they
-//! share: only pressing a button that names an action does it. Escape,
-//! closing the question, or an answer not known here is Cancel.
+//! Every question the app asks from Rust, and the one rule they share: only
+//! pressing a button that names an action does it. Escape, closing the
+//! question, or an answer not known here is Cancel.
+//!
+//! Two ways to ask:
+//!
+//! - **In the window** ([`replace`]), before a save replaces a file: Cancel has
+//!   the focus, so Enter is safe too. The page shows it (ui/js/ask.js).
+//! - **In a system dialog** ([`either`]), about unsaved changes on the way out,
+//!   and for `replace` if the page doesn't answer.
 //!
 //! The dialog plugin doesn't say that someone backed out: it answers with the
 //! **last** button, whatever that one says. So Cancel is always the last
@@ -8,10 +15,109 @@
 //! A test below fails if a system dialog is shown from anywhere else. (The
 //! page's own questions all go through ui/js/modal.js; the same test.)
 
-use tauri::{AppHandle, Manager, Runtime, WebviewWindow};
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, Runtime, State, WebviewWindow};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogBuilder, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
+
+/// Sent to a window: a [`PageQuestion`] for it to ask.
+const QUESTION: &str = "question";
+/// How long a page has to say it is there.
+const HERE_WITHIN: Duration = Duration::from_secs(5);
+/// How often to see that the window being asked is still open.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// A question for a page (ui/js/ask.js).
+#[derive(Clone, Serialize)]
+struct PageQuestion {
+    id: u64,
+    title: String,
+    message: String,
+    action: String,
+}
+
+/// Questions waiting for a page's answer.
+#[derive(Default)]
+pub struct Waiting(Mutex<Asked>);
+
+#[derive(Default)]
+struct Asked {
+    last: u64,
+    /// By id: the window asked, and where its answer goes (`None`: the page
+    /// is there).
+    open: HashMap<u64, (String, Sender<Option<bool>>)>,
+}
+
+impl Waiting {
+    fn lock(&self) -> MutexGuard<'_, Asked> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A new question for the window `label`.
+    fn add(&self, label: &str) -> (u64, Receiver<Option<bool>>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = self.lock();
+        a.last += 1;
+        let id = a.last;
+        a.open.insert(id, (label.to_string(), tx));
+        (id, rx)
+    }
+
+    /// What window `label` says to question `id`. False when it isn't one
+    /// waiting for that window; an answer ends it.
+    fn answer(&self, label: &str, id: u64, yes: Option<bool>) -> bool {
+        let mut a = self.lock();
+        let heard = match a.open.get(&id) {
+            Some((asked, tx)) if asked == label => tx.send(yes).is_ok(),
+            _ => return false,
+        };
+        if yes.is_some() {
+            a.open.remove(&id);
+        }
+        heard
+    }
+
+    /// Waits for question `id`'s answer. `None` when the page never said it
+    /// was there; false once `still_open` says its window has gone.
+    fn wait(
+        &self,
+        id: u64,
+        rx: &Receiver<Option<bool>>,
+        (here_within, look_every): (Duration, Duration),
+        still_open: impl Fn() -> bool,
+    ) -> Option<bool> {
+        let mut here = false;
+        let answer = loop {
+            match rx.recv_timeout(if here { look_every } else { here_within }) {
+                Ok(Some(yes)) => break Some(yes),
+                Ok(None) => here = true,
+                Err(RecvTimeoutError::Timeout) if here && still_open() => {}
+                Err(_) if here => break Some(false),
+                Err(_) => break None,
+            }
+        };
+        self.lock().open.remove(&id);
+        answer
+    }
+}
+
+/// The page's answer to question `id`: that it is there (`yes` left out), or
+/// yes or no. False when that question isn't waiting for this window.
+#[tauri::command]
+pub fn answer_question<R: Runtime>(
+    window: WebviewWindow<R>,
+    waiting: State<'_, Waiting>,
+    id: u64,
+    yes: Option<bool>,
+) -> bool {
+    waiting.answer(window.label(), id, yes)
+}
 
 /// A question: the actions on offer (one or two), and Cancel.
 struct Question {
@@ -48,9 +154,33 @@ impl Question {
     }
 }
 
-/// Asks `message`: `action`, or Cancel. True only when `action` was pressed.
-/// Blocks, as the Save dialog does, so never on the event loop.
-pub fn one<R: Runtime>(
+/// Asks, in `window`, before a save replaces a file. True only when Replace
+/// was pressed; Cancel has the focus. Blocks, as the Save dialog does, so
+/// never on the event loop.
+pub fn replace<R: Runtime>(window: &WebviewWindow<R>, title: String, message: String) -> bool {
+    let action = crate::i18n::tr("dialog.replace");
+    let app = window.app_handle();
+    let waiting = app.state::<Waiting>();
+    let (id, rx) = waiting.add(window.label());
+    let question = PageQuestion {
+        id,
+        title: title.clone(),
+        message: message.clone(),
+        action: action.clone(),
+    };
+    // Where it can be seen: a window that was minimized, or behind.
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    let _ = app.emit_to(window.label(), QUESTION, question);
+    let answer = waiting.wait(id, &rx, (HERE_WITHIN, LOOK_EVERY), || {
+        app.get_webview_window(window.label()).is_some()
+    });
+    answer.unwrap_or_else(|| system(window, title, message, action))
+}
+
+/// The same question in a system dialog. Escape is Cancel, but Enter may not
+/// be: the plugin can't make Cancel both the first button and the last.
+fn system<R: Runtime>(
     window: &WebviewWindow<R>,
     title: String,
     message: String,
@@ -152,6 +282,60 @@ mod tests {
             q.chosen(&MessageDialogResult::Custom("Cancel".into())),
             None
         );
+    }
+
+    const SOON: (Duration, Duration) = (Duration::from_millis(50), Duration::from_millis(10));
+
+    #[test]
+    fn only_the_window_asked_answers_and_only_once() {
+        let w = Waiting::default();
+        let (id, rx) = w.add("main");
+        assert!(!w.answer("tools", id, Some(true)));
+        assert!(!w.answer("main", id + 1, Some(true)));
+        assert!(w.answer("main", id, None), "it is there");
+        assert!(w.answer("main", id, Some(false)));
+        assert!(!w.answer("main", id, Some(true)), "answered already");
+        assert_eq!(w.wait(id, &rx, SOON, || true), Some(false));
+        let (id, rx) = w.add("main");
+        assert!(w.answer("main", id, Some(true)));
+        assert_eq!(w.wait(id, &rx, SOON, || true), Some(true));
+    }
+
+    #[test]
+    fn a_window_that_goes_away_is_cancel() {
+        let w = Waiting::default();
+        let (id, rx) = w.add("main");
+        assert!(w.answer("main", id, None));
+        let looks = std::cell::Cell::new(0);
+        let answer = w.wait(id, &rx, SOON, || {
+            looks.set(looks.get() + 1);
+            looks.get() < 3
+        });
+        assert_eq!((answer, looks.get()), (Some(false), 3));
+        assert!(!w.answer("main", id, Some(true)), "too late");
+    }
+
+    #[test]
+    fn a_page_that_is_not_there_is_asked_about_elsewhere() {
+        let w = Waiting::default();
+        let (id, rx) = w.add("main");
+        assert_eq!(w.wait(id, &rx, SOON, || true), None);
+        assert!(!w.answer("main", id, None), "the page shows nothing now");
+    }
+
+    /// Every window that saves can answer, and starts listening.
+    #[test]
+    fn every_window_answers() {
+        let allow = "\"allow-answer-question\"";
+        for caps in [
+            include_str!("../capabilities/main.json"),
+            include_str!("../capabilities/tools.json"),
+            include_str!("../capabilities/setup.json"),
+        ] {
+            assert!(caps.contains(allow));
+        }
+        assert!(include_str!("../ui/js/boot.js").contains("listenForQuestions("));
+        assert!(include_str!("../ui/js/ask.js").contains(&format!("'{QUESTION}'")));
     }
 
     fn sources(dir: &Path, ext: &str, into: &mut Vec<PathBuf>) {

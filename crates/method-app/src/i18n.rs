@@ -433,6 +433,7 @@ mod tests {
     /// Since the fourth pass that is every script (the last few have no words
     /// of their own), and a new script has to be added here.
     const CONVERTED: &[&str] = &[
+        "ask.js",
         "i18n.js",
         "shortcuts.js",
         "help.js",

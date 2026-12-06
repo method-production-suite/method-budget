@@ -1212,11 +1212,10 @@ pub fn confirm_overwrite<R: Runtime>(
         }
         s.display_name()
     };
-    crate::ask::one(
+    crate::ask::replace(
         window,
         crate::i18n::tr("dialog.recovered_save_title"),
         crate::i18n::tr_with("dialog.recovered_save", &[("name", &name)]),
-        crate::i18n::tr("dialog.replace"),
     )
 }
 

@@ -40,3 +40,17 @@ export function invoke(cmd, args = {}) {
   queue = p.catch(() => {});
   return p;
 }
+
+/**
+ * Answers Rust's question `id` (ask.js): null says the page is here, true or
+ * false is the answer. Past the queue: the save that is asking is the command
+ * every other one waits for. Resolves false when nobody is waiting for it.
+ */
+export async function answerNow(id, yes) {
+  if (!connected) return false;
+  try {
+    return (await tauri.core.invoke('answer_question', { id, yes })) === true;
+  } catch (_) {
+    return false;
+  }
+}
