@@ -10,9 +10,6 @@
 use std::path::Path;
 
 use tauri::{Runtime, WebviewWindow};
-use tauri_plugin_dialog::{
-    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
-};
 
 /// Most files named in the question.
 const LISTED: usize = 5;
@@ -39,8 +36,8 @@ fn question(names: &[String]) -> String {
 }
 
 /// Whether to go ahead and write `out`, the Save dialog having given
-/// `picked`: asks about any file the dialog didn't, with Cancel as the
-/// default. Blocks, as the dialog itself does.
+/// `picked`: asks about any file the dialog didn't. Blocks, as the dialog
+/// itself does.
 pub fn may_replace<'a, R: Runtime>(
     window: &WebviewWindow<R>,
     picked: &Path,
@@ -50,20 +47,12 @@ pub fn may_replace<'a, R: Runtime>(
     if names.is_empty() {
         return true;
     }
-    let replace = crate::i18n::tr("dialog.replace");
-    let choice = window
-        .dialog()
-        .message(question(&names))
-        .title(crate::i18n::tr("dialog.replace_title"))
-        .kind(MessageDialogKind::Warning)
-        // Cancel comes first, so it is the default.
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            crate::i18n::tr("dialog.cancel"),
-            replace.clone(),
-        ))
-        .parent(window)
-        .blocking_show_with_result();
-    choice == MessageDialogResult::Custom(replace)
+    crate::ask::one(
+        window,
+        crate::i18n::tr("dialog.replace_title"),
+        question(&names),
+        crate::i18n::tr("dialog.replace"),
+    )
 }
 
 #[cfg(test)]

@@ -730,15 +730,20 @@ async function main() {
       await send('Page.navigate', { url: `http://127.0.0.1:${port}/?open=${SAMPLE_PATH.slice(1)}` });
       await until('the sample budget again', `document.title.startsWith('smoke-sample.mthd') && document.body.innerText.includes('Story and screenplay')`);
       const start = await until('its grand total', `(${GRAND}) || null`);
-      await evaluate(`(async () => {
+      const OPEN = `(async () => {
         const m = await import('./js/sheetimport.js');
         const invoke = (cmd, args) => window.__METHOD_WEB__.invoke('main', cmd, args);
         const picked = await invoke('sheet_import_pick', { file: { name: 'again.csv', bytes: ${JSON.stringify(Buffer.from(csv).toString('base64'))} } });
         // The file's one sheet, offered twice.
         picked.sheets = [picked.sheets[0], picked.sheets[0]];
-        const asked = (cmd, args) => invoke(cmd, args.request ? { ...args, request: { ...args.request, sheet: 0 } } : args);
+        window.__imports = 0;
+        const asked = (cmd, args) => {
+          if (cmd === 'sheet_import') window.__imports += 1;
+          return invoke(cmd, args.request ? { ...args, request: { ...args.request, sheet: 0 } } : args);
+        };
         m.showDialog({ invoke: asked, apply() {}, toast() {}, focus() {}, account: () => '' }, picked);
-      })()`);
+      })()`;
+      await evaluate(OPEN);
       const DIALOG = `document.querySelector('.si-dialog')`;
       const AGAIN = `(() => {
         const d = ${DIALOG};
@@ -760,6 +765,46 @@ async function main() {
       await evaluate(tick);
       await evaluate(`(() => { const s = document.getElementById('si-sheet'); s.value = '1'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await until('the other sheet to ask again', `(() => { const a = ${AGAIN}; return document.getElementById('si-sheet').value === '1' && a && a.shown && a.off && !document.getElementById('si-again').checked; })()`, 10_000);
+      // Backing out never imports, even with the box ticked: Escape, then a
+      // click outside, from a dialog opened afresh each time.
+      const ESCAPE = `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`;
+      const OUTSIDE = `document.querySelector('.modal-backdrop').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))`;
+      for (const [how, out] of [['Escape', ESCAPE], ['a click outside', OUTSIDE]]) {
+        await evaluate(tick);
+        await evaluate(out);
+        await until(`${how} to close the warning`, `!${DIALOG}`, 5_000);
+        await new Promise((r) => setTimeout(r, 300));
+        if ((await evaluate(GRAND)) !== start || (await evaluate(`window.__imports`)) !== 0) fail(`${how} imported the sheet`);
+        await evaluate(OPEN);
+        const fresh = await until('the warning, opened again', `(() => { const a = ${AGAIN}; return a && a.shown ? a : null; })()`, 10_000);
+        if (!fresh.off || fresh.focus !== 'Cancel') fail(`the warning, opened again: ${JSON.stringify(fresh)}`);
+      }
+      // And every question in the page: backing out is never a yes.
+      for (const [how, out] of [['Escape', ESCAPE], ['a click outside', `document.querySelector('.modal-backdrop, .popover-backdrop').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))`]]) {
+        const wrong = await evaluate(`(async () => {
+          const m = await import('./js/modal.js');
+          let acted = 0;
+          const onSubmit = async () => { acted += 1; };
+          const at = { title: 'Sure?', anchor: document.body, onSubmit };
+          const asks = {
+            confirmDialog: () => m.confirmDialog({ title: 'Sure?', message: 'Really?', confirmText: 'Do it', danger: true }),
+            formDialog: () => m.formDialog({ title: 'Sure?', fields: [{ key: 'a', label: 'A', value: '' }], submitText: 'Do it', onSubmit }),
+            anchoredDialog: () => m.anchoredDialog(at),
+            anchoredForm: () => m.anchoredForm(at),
+          };
+          const wrong = [];
+          for (const [name, ask] of Object.entries(asks)) {
+            const answer = ask();
+            ${out};
+            const got = await Promise.race([answer, new Promise((r) => setTimeout(() => r('still open'), 1000))]);
+            if (got || acted) wrong.push(name + ': ' + got + ', ' + acted);
+          }
+          return wrong;
+        })()`);
+        if (wrong.length) fail(`${how} isn't Cancel: ${wrong.join('; ')}`);
+      }
+      await evaluate(OPEN);
+      await until('the warning once more', `(() => { const a = ${AGAIN}; return a && a.shown; })()`, 10_000);
       // Into a new tab there is nothing to add again.
       await evaluate(`${DIALOG}.querySelector('input[name=si-target][value=new]').click()`);
       await until('no warning for a new tab', `(() => { const a = ${AGAIN}; return a && !a.shown && !a.off; })()`, 10_000);
