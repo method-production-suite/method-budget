@@ -49,7 +49,7 @@ pub fn write_files(docs: &Docs, files: &[OutFile]) -> Result<Vec<String>, String
     Ok(names)
 }
 
-/// `format`: `"xlsx"`, `"csv"` or `"tsv"`. Exports budget `doc` (`None`: the
+/// `format`: `"xlsx"`, `"csv"`, `"tsv"` or `"json"`. Exports budget `doc` (`None`: the
 /// one in front) where a Save dialog says. CSV files start with a byte order
 /// mark so Excel reads accented letters; tab-delimited text doesn't, for
 /// accounting importers.
@@ -60,6 +60,28 @@ pub async fn export_budget<R: Runtime>(
     doc: Option<DocId>,
     format: String,
 ) -> Result<ExportOutcome, String> {
+    if format == JSON {
+        let copy = json_copy(&*state.lock_doc(doc)?);
+        let mut dialog = window
+            .dialog()
+            .file()
+            .set_title(crate::i18n::tr("dialog.export_json"))
+            .add_filter(crate::i18n::tr("dialog.filter_json"), &[JSON])
+            .set_file_name(copy.name)
+            .set_parent(&window);
+        if let Some(dir) = &copy.dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(picked) = dialog.blocking_save_file() else {
+            return Ok(ExportOutcome::default());
+        };
+        let file = OutFile {
+            path: with_json_extension(picked.into_path().map_err(|e| e.to_string())?),
+            bytes: copy.bytes,
+        };
+        let files = write_files(&state.docs(), &[file])?;
+        return Ok(ExportOutcome { done: true, files });
+    }
     let format = parse_format(&format)?;
     // The tables are taken under the lock; the dialog and the writing happen
     // after it is released, so other commands aren't held up.

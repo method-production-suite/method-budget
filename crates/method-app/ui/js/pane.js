@@ -48,6 +48,14 @@ export class Pane {
     };
     // Where each budget not in front here was left: doc id -> { level, ... }.
     this.tabMemory = new Map();
+    // Categories and accounts in tabs of their own here (viewtabs.js): the
+    // views, and the one in front (null: a budget's own tab is).
+    this.views = [];
+    this.viewId = null;
+    // The view to land on once its budget comes to the front, and the turn
+    // from one tab of a budget to another on its way (main.js, turnTo).
+    this.pendingView = null;
+    this.turning = null;
     this.grid = null; // main.js makes it
     this.strip = null; // main.js makes it (tabs.js)
   }

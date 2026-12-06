@@ -1,5 +1,6 @@
 //! File > Export: the budget as an Excel workbook, CSV files (one per
-//! table) or the detail as tab-delimited text for accounting tools. The
+//! table), the detail as tab-delimited text for accounting tools, or the
+//! whole budget as JSON (a budget file's own text, named `.json`). The
 //! tables and the file formats are `method_format::export`; this is the
 //! budget's side: the totals the grid shows, the file names a Save dialog
 //! suggests, and the files' bytes. Where they are written is the host's
@@ -35,11 +36,7 @@ pub struct Prepared {
 /// while any cell has a problem: the grid then counts those cells as blank,
 /// and an export must carry the budget's real figures.
 pub fn prepare(s: &mut Session) -> Result<Prepared, String> {
-    let dir = s.path().and_then(Path::parent).map(PathBuf::from);
-    let stem = s
-        .path()
-        .and_then(Path::file_stem)
-        .map(|n| n.to_string_lossy().into_owned());
+    let (dir, stem) = place(s);
     let (budget, outcome) = s.totals();
     if let Some(e) = &outcome.error {
         let n = outcome.issues.len().max(1);
@@ -58,12 +55,53 @@ pub fn prepare(s: &mut Session) -> Result<Prepared, String> {
         .as_ref()
         .ok_or("This budget's totals can't be worked out, so it can't be exported.")?;
     let workbook = export::workbook(budget, report).map_err(|e| capitalize(&e.to_string()))?;
-    let stem = stem.unwrap_or_else(|| file_stem(&budget.title));
     Ok(Prepared {
         workbook,
         dir,
         stem,
     })
+}
+
+/// The folder and file name an export of the budget in `s` is offered: its
+/// file's, or named after its title.
+fn place(s: &Session) -> (Option<PathBuf>, String) {
+    let dir = s.path().and_then(Path::parent).map(PathBuf::from);
+    let stem = s
+        .path()
+        .and_then(Path::file_stem)
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file_stem(&s.budget().title));
+    (dir, stem)
+}
+
+/// The export format that is the whole budget as JSON, as the page names it.
+pub const JSON: &str = "json";
+
+/// The budget in `s` as JSON, ready for the dialog: exactly what saving it
+/// writes, so Open reads it back whole. A cell with a problem doesn't stop
+/// it: it carries what was typed, not totals.
+pub struct JsonCopy {
+    pub bytes: Vec<u8>,
+    pub dir: Option<PathBuf>,
+    /// The file name the dialog suggests.
+    pub name: String,
+}
+
+pub fn json_copy(s: &Session) -> JsonCopy {
+    let (dir, stem) = place(s);
+    JsonCopy {
+        bytes: method_format::to_string(s.budget()).into_bytes(),
+        dir,
+        name: format!("{stem}.json"),
+    }
+}
+
+/// `p`, ending in `.json`.
+pub fn with_json_extension(mut p: PathBuf) -> PathBuf {
+    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case(JSON)) {
+        p.as_mut_os_string().push(".json");
+    }
+    p
 }
 
 /// An export error as the page shows it: a sentence.
@@ -167,6 +205,19 @@ pub fn export_budget(
     doc: Option<DocId>,
     format: &str,
 ) -> Result<Downloads<ExportOutcome>, String> {
+    if format == JSON {
+        let copy = json_copy(&*state.lock_doc(doc)?);
+        return Ok(Downloads {
+            reply: ExportOutcome {
+                done: true,
+                files: vec![copy.name.clone()],
+            },
+            downloads: vec![FileOut {
+                name: copy.name,
+                bytes: copy.bytes,
+            }],
+        });
+    }
     let format = parse_format(format)?;
     let prepared = {
         let mut s = state.lock_doc(doc)?;
@@ -249,6 +300,27 @@ mod tests {
     }
 
     #[test]
+    fn json_is_the_budget_itself_and_opens_again() {
+        let mut b = starter::budget();
+        b.title = "Pilot".into();
+        // A cell with a problem is no reason to keep someone from their work.
+        b.categories_mut().next().unwrap().accounts[0].details[0].rate = "NO_SUCH_GLOBAL".into();
+        let s = Session::with_budget(b.clone(), Some("/films/Pilot v2.mthd".into()));
+        let copy = json_copy(&s);
+        assert_eq!(copy.name, "Pilot v2.json");
+        assert_eq!(copy.dir, Some(PathBuf::from("/films")));
+        let text = String::from_utf8(copy.bytes).unwrap();
+        assert_eq!(text, method_format::to_string(&b));
+        assert_eq!(method_format::from_str(&text).unwrap(), b);
+        assert_eq!(json_copy(&Session::with_budget(b, None)).name, "Pilot.json");
+        let p = |s: &str| with_json_extension(PathBuf::from(s));
+        assert_eq!(p("/x/a"), PathBuf::from("/x/a.json"));
+        assert_eq!(p("/x/a.JSON"), PathBuf::from("/x/a.JSON"));
+        // Never over a budget's own file by its name.
+        assert_eq!(p("/x/a.mthd"), PathBuf::from("/x/a.mthd.json"));
+    }
+
+    #[test]
     fn exports_come_back_as_files_through_the_host() {
         use serde_json::json;
         let h = crate::host::Host::new();
@@ -265,6 +337,11 @@ mod tests {
             .unwrap();
         assert_eq!(x["downloads"].as_array().unwrap().len(), 1);
         assert!(x["files"][0].as_str().unwrap().ends_with(".xlsx"));
+        let j = h
+            .dispatch("export_budget", json!({"format": "json"}))
+            .unwrap();
+        assert_eq!(j["downloads"].as_array().unwrap().len(), 1);
+        assert!(j["files"][0].as_str().unwrap().ends_with(".json"));
         let e = h
             .dispatch("export_budget", json!({"format": "pdf"}))
             .unwrap_err();

@@ -63,6 +63,7 @@ export const SHORTCUTS = [
   { id: 'file.export_xlsx', group: 'File', label: t('shortcut.file.export_xlsx'), scope: 'menu' },
   { id: 'file.export_csv', group: 'File', label: t('shortcut.file.export_csv'), scope: 'menu' },
   { id: 'file.export_tsv', group: 'File', label: t('shortcut.file.export_tsv'), scope: 'menu' },
+  { id: 'file.export_json', group: 'File', label: t('shortcut.file.export_json'), scope: 'menu' },
   { id: 'file.export_setup_lists', group: 'File', label: t('shortcut.file.export_setup_lists'), scope: 'menu' },
   { id: 'file.close_tab', group: 'File', label: t('shortcut.file.close_tab'), keys: 'mod+w', scope: 'app' },
   { id: 'file.close', group: 'File', label: t('shortcut.file.close'), keys: 'mod+shift+w', scope: 'app' },
@@ -147,6 +148,7 @@ export const SHORTCUTS = [
   { id: 'go.topsheet', group: 'Go', label: t('shortcut.go.topsheet'), keys: 'mod+shift+up', scope: 'grid', text: true },
   { id: 'go.up', group: 'Go', label: t('shortcut.go.up'), keys: 'mod+up', scope: 'grid', text: true },
   { id: 'go.down', group: 'Go', label: t('shortcut.go.down'), keys: 'mod+down', scope: 'grid', text: true },
+  { id: 'go.new_tab', group: 'Go', label: t('shortcut.go.new_tab'), keys: 'mod+shift+down', scope: 'grid', text: true },
   { id: 'go.next_account', group: 'Go', label: t('shortcut.go.next_account'), keys: ['mod+right', 'mod+]'], scope: 'grid', text: true },
   { id: 'go.prev_account', group: 'Go', label: t('shortcut.go.prev_account'), keys: ['mod+left', 'mod+['], scope: 'grid', text: true },
 
