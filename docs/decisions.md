@@ -5763,7 +5763,9 @@ compares each line with the sheet, and a line added twice agrees with the sheet 
 
 - **The lines decide, not the file.** A line is here already when its account has one of the
   same description, or with the Row ID an export gave it; with no description, one that comes
-  to the same. So an older version's export is known, and one another program saved again,
+  to the same. A Row ID counts only when enough of the sheet's are borne out by descriptions or
+  totals: every budget numbers its rows from the start, so another budget's export has the same
+  ones. So an older version's export is known, and one another program saved again,
   with figures changed or columns gone. Lines that come to nothing don't count, on either
   side: a template's empty lines are there to be filled.
 - **Half is enough to ask.** When at least half the sheet's lines are here, and at least three

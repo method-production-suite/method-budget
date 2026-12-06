@@ -310,6 +310,8 @@ export function showDialog(ctx, picked, opts = {}) {
       sheet.value = String(st.sheet);
       sheet.addEventListener('change', () => {
         st.sheet = Number(sheet.value);
+        // A yes to adding one sheet again isn't a yes to another.
+        st.again = false;
         startSheet();
       });
       parts.push(el('label', { class: 'modal-field si-field' }, el('span', { text: t('sheetimport.sheet') }), sheet));
@@ -644,6 +646,7 @@ export function showDialog(ctx, picked, opts = {}) {
         r.addEventListener('change', () => {
           if (!r.checked) return;
           st.target = value;
+          st.again = false;
           schedule();
         });
         return el('label', { class: 'rs-check' }, r, el('span', { text }));

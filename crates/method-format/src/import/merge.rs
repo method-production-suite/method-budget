@@ -877,9 +877,9 @@ fn described(s: &str) -> String {
 
 /// Which of `plan`'s lines (`totals`: what each comes to) are in `b` (`now`:
 /// its report) already. A line is there when the same account has a line of
-/// the same description, or with the Row ID an export gave it, or, with no
-/// description, one that comes to the same; each line of the budget is found
-/// once. Lines that come to nothing don't count on either side: a
+/// the same description, or, with no description, one that comes to the same;
+/// or with the Row ID an export gave it, when the sheet's Row IDs are borne
+/// out by descriptions or totals; each line of the budget is found once. Lines that come to nothing don't count on either side: a
 /// template's empty lines are there to be filled.
 fn repeats(
     b: &Budget,
@@ -919,34 +919,53 @@ fn repeats(
     }
     let id_column = mapping::row_id_column(t, m.header_row);
     let mut out = Repeats::default();
-    let mut by_id = 0;
+    // Lines found by their Row ID that are the same in another way too, and
+    // lines that aren't found yet but whose Row ID is here.
+    let mut agree = 0;
+    let mut only_id = Vec::new();
     for (line, total) in plan.lines.iter().zip(totals) {
         if !line.detail.kind.is_costed() || *total == Some(0) {
             continue;
         }
         out.of += 1;
-        let Some(lines) = here.get_mut(line.account.as_str()) else {
+        let account = line.account.as_str();
+        let Some(lines) = here.get_mut(account) else {
             continue;
         };
         let id = id_column.and_then(|c| row_id(t.cell(line.row - 1, c)));
         let what = described(&line.detail.description);
-        let place = lines
-            .iter()
-            .position(|h| !h.found && Some(h.id) == id)
-            .inspect(|_| by_id += 1)
-            .or_else(|| {
-                lines.iter().position(|h| {
-                    !h.found
-                        && h.what == what
-                        && (!what.is_empty() || (h.total.is_some() && h.total == *total))
-                })
-            });
-        if let Some(i) = place {
-            lines[i].found = true;
+        let same_words = |h: &Here| !what.is_empty() && h.what == what;
+        let same_total = |h: &Here| h.total.is_some() && h.total == *total;
+        let mut find = |f: &dyn Fn(&Here) -> bool| {
+            let h = lines.iter_mut().find(|h| !h.found && f(h));
+            h.map(|h| h.found = true).is_some()
+        };
+        if find(&|h| Some(h.id) == id && (same_words(h) || same_total(h))) {
+            agree += 1;
             out.lines += 1;
+        } else if find(&|h| {
+            same_words(h) || (what.is_empty() && h.what.is_empty() && same_total(h))
+        }) {
+            out.lines += 1;
+        } else if let Some(id) = id {
+            only_id.push((account, id));
         }
     }
-    let enough = out.lines >= REPEATS_MIN || by_id > 0;
+    // Every budget numbers its rows from the start, so a Row ID alone says
+    // nothing: another budget's export has the same ones. They count for
+    // lines that were changed all through only when enough of the sheet's
+    // Row IDs are borne out.
+    let borne_out = agree > 0 && agree * 4 >= agree + only_id.len();
+    if borne_out {
+        for (account, id) in only_id {
+            let lines = here.get_mut(account).into_iter().flatten();
+            for h in lines.filter(|h| !h.found && h.id == id) {
+                h.found = true;
+                out.lines += 1;
+            }
+        }
+    }
+    let enough = out.lines >= REPEATS_MIN || borne_out;
     out.again = enough && out.lines * 2 >= out.of;
     out
 }
