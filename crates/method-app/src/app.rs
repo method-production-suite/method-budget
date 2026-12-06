@@ -1156,6 +1156,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(nav_guard)
         .manage(AppState::default())
+        // Questions waiting for the page's answer (src/ask.rs).
+        .manage(crate::ask::Waiting::default())
         // The Window menu's list of budgets (src/tabs.rs).
         .manage(crate::tabs::TabMenu::default())
         // The row clipboard: one for the app, shared by every budget (src/clipboard.rs).
@@ -1568,6 +1570,7 @@ pub fn run() {
             crate::rates::rate_import_pick,
             crate::rates::rate_import_read,
             // Updates, release notes and What's New (src/updater.rs)
+            crate::ask::answer_question,
             crate::updater::update_status,
             crate::updater::update_restart,
             crate::updater::update_download,

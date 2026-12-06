@@ -13,6 +13,17 @@ export function isModalOpen() {
   return open !== null;
 }
 
+// Cancels the question on top (questionDialog), if there is one.
+let cancelQuestion = null;
+
+// Shows a dialog in place of any other. A question it would have covered is
+// cancelled, not left unanswered.
+function show(backdrop) {
+  if (cancelQuestion) cancelQuestion();
+  open = backdrop;
+  $('modal-root').replaceChildren(backdrop);
+}
+
 // The page behind an open dialog is inert, as behind the shortcut sheet
 // (help.js): Tab can't leave the dialog, and keys can't reach the grid or a
 // tools panel item under it. Only what this made inert is given back.
@@ -71,7 +82,6 @@ export function rememberFocus() {
  */
 export function formDialog({ title, message = '', fields = [], submitText = t('modal.ok'), danger = false, onSubmit }) {
   return new Promise((resolve) => {
-    const root = $('modal-root');
     const giveFocusBack = rememberFocus();
     const error = el('p', { class: 'modal-error', attrs: { role: 'alert' } });
     error.hidden = true;
@@ -131,12 +141,65 @@ export function formDialog({ title, message = '', fields = [], submitText = t('m
       }
     });
 
-    open = backdrop;
-    root.replaceChildren(backdrop);
+    show(backdrop);
     const first = fields.length ? inputs[fields[0].key] : ok;
     first.focus();
     if (first.select) first.select();
     shutBehind();
+  });
+}
+
+/**
+ * Asks before something that can't be undone: Cancel has the focus, so Enter
+ * cancels, as Escape and a click outside do. It goes on top of an open dialog,
+ * which is there again afterwards. Resolves true only when `confirmText` was
+ * pressed.
+ */
+export function questionDialog({ title, message, confirmText }) {
+  if (cancelQuestion) cancelQuestion();
+  return new Promise((resolve) => {
+    const root = $('modal-root');
+    const giveFocusBack = rememberFocus();
+    const under = open;
+    const covered = [...root.children].filter((n) => !n.inert);
+    const cancel = el('button', { class: 'btn', text: t('modal.cancel'), attrs: { type: 'button' } });
+    const ok = el('button', { class: 'btn btn-danger', text: confirmText, attrs: { type: 'button' } });
+    const box = el(
+      'div',
+      { class: 'modal', attrs: { role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'question-title', 'aria-describedby': 'question-message' } },
+      el('h2', { class: 'modal-title', text: title, attrs: { id: 'question-title' } }),
+      el('p', { class: 'modal-message modal-lines', text: message, attrs: { id: 'question-message' } }),
+      el('div', { class: 'modal-actions' }, cancel, ok),
+    );
+    const backdrop = el('div', { class: 'modal-backdrop' }, box);
+    const close = (result) => {
+      if (!backdrop.isConnected) return;
+      cancelQuestion = null;
+      backdrop.remove();
+      for (const n of covered) n.inert = false;
+      open = under;
+      if (!under) openBehind();
+      giveFocusBack();
+      resolve(result);
+    };
+    cancelQuestion = () => close(false);
+    cancel.addEventListener('click', () => close(false));
+    ok.addEventListener('click', () => close(true));
+    backdrop.addEventListener('mousedown', (e) => {
+      if (e.target === backdrop) close(false);
+    });
+    box.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close(false);
+      }
+    });
+    open = backdrop;
+    root.append(backdrop);
+    cancel.focus();
+    for (const n of covered) n.inert = true;
+    if (!under) shutBehind();
   });
 }
 
@@ -154,7 +217,6 @@ export function confirmDialog({ title, message, confirmText = t('modal.ok'), dan
  */
 export function anchoredDialog({ anchor, title, message = '', label, value = '', placeholder = '', multiline = false, submitText = t('modal.save'), onSubmit }) {
   return new Promise((resolve) => {
-    const root = $('modal-root');
     const giveFocusBack = rememberFocus();
     const error = el('p', { class: 'modal-error', attrs: { role: 'alert' } });
     error.hidden = true;
@@ -211,8 +273,7 @@ export function anchoredDialog({ anchor, title, message = '', label, value = '',
       }
     });
 
-    open = backdrop;
-    root.replaceChildren(backdrop);
+    show(backdrop);
     placePopover(form, anchor);
     input.focus();
     if (input.select) input.select();
@@ -239,7 +300,6 @@ export function anchoredDialog({ anchor, title, message = '', label, value = '',
  */
 export function anchoredForm({ anchor, title, message = '', fields = [], submitText = t('modal.save'), danger = false, extra = null, onSubmit }) {
   return new Promise((resolve) => {
-    const root = $('modal-root');
     const giveFocusBack = rememberFocus();
     const error = el('p', { class: 'modal-error', attrs: { role: 'alert' } });
     error.hidden = true;
@@ -309,8 +369,7 @@ export function anchoredForm({ anchor, title, message = '', fields = [], submitT
       }
     });
 
-    open = backdrop;
-    root.replaceChildren(backdrop);
+    show(backdrop);
     refresh();
     placePopover(form, anchor);
     const first = parts.find((p) => !p.wrap.hidden && !p.note);
@@ -454,7 +513,6 @@ function placePopover(form, anchor) {
  * it closed.
  */
 export function customDialog(build, { onClose = null } = {}) {
-  const root = $('modal-root');
   const giveFocusBack = rememberFocus();
   let backdrop = null;
   const close = () => {
@@ -481,8 +539,7 @@ export function customDialog(build, { onClose = null } = {}) {
   backdrop.addEventListener('mousedown', (e) => {
     if (e.target === backdrop) close();
   });
-  open = backdrop;
-  root.replaceChildren(backdrop);
+  show(backdrop);
   // Focus the button marked data-autofocus (a safe one), else the first.
   const first = box.querySelector('[data-autofocus]') || box.querySelector('button');
   if (first) first.focus();

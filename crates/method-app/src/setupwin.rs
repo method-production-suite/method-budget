@@ -324,6 +324,8 @@ mod tests {
         // apply half of apply.js, which setup mode never reaches).
         let scripts = [
             include_str!("../ui/js/setupwin.js"),
+            // The answer to a question before a save replaces a file (src/ask.rs).
+            include_str!("../ui/js/api.js"),
             include_str!("../ui/js/setuptabs.js"),
             include_str!("../ui/js/apply.js"),
             include_str!("../ui/js/setup.js"),

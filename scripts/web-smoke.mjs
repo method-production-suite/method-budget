@@ -814,6 +814,67 @@ async function main() {
       console.log(`web-smoke: a sheet that is in the budget already says so (${lines.length} lines), and isn't added unasked`);
     }
 
+    // 4y. A question from Rust before a save replaces a file (ask.js): Cancel
+    // has the focus, so Enter cancels; it sits on top of an open dialog; and
+    // it is answered while the save that asked holds the command queue.
+    {
+      await evaluate(`(async () => {
+        const m = await import('./js/modal.js');
+        const api = await import('./js/api.js');
+        const core = window.__TAURI__.core;
+        const real = core.invoke;
+        const w = (window.__ask = { said: [], under: null, restore() { core.invoke = real; w.letGo(); } });
+        core.invoke = (cmd, args) => {
+          if (cmd === 'answer_question') { w.said.push([args.id, args.yes]); return Promise.resolve(args.id !== 99); }
+          if (cmd === 'slow_save') return new Promise((r) => { w.letGo = r; });
+          return real(cmd, args);
+        };
+        api.invoke('slow_save');
+        w.under = m.confirmDialog({ title: 'Underneath', message: 'Still here?' });
+      })()`);
+      const askIt = (id) => evaluate(`window.__METHOD_WEB__.emit('main', 'question', { id: ${id}, title: 'Replace files?', message: 'Two:\\n\\na.csv\\nb.csv', action: 'Replace' }).then(() => true)`);
+      const press = async (key, code, text) => {
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: code, text });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: code });
+      };
+      const Q = `document.querySelector('[role=alertdialog]')`;
+      const asked = async (id) => {
+        await askIt(id);
+        const focus = await until(`question ${id}`, `${Q} && document.activeElement.textContent`, 5_000);
+        if (focus !== 'Cancel') fail(`question ${id} starts on "${focus}"`);
+      };
+      const answered = async (id, want) => {
+        await until(`question ${id} to close`, `!${Q}`, 5_000);
+        const got = await until(`an answer to ${id}`, `window.__ask.said.length >= 2 && window.__ask.said.splice(0)`, 5_000);
+        if (JSON.stringify(got) !== JSON.stringify([[id, null], [id, want]])) fail(`question ${id}: ${JSON.stringify(got)}`);
+        if (!(await evaluate(`(() => { const u = document.querySelector('.modal-backdrop'); return u && !u.inert && u.textContent.includes('Underneath'); })()`))) fail('the dialog underneath went');
+      };
+      await asked(1);
+      await press('Enter', 13, '\r');
+      await answered(1, false);
+      await asked(2);
+      await press('Escape', 27);
+      await answered(2, false);
+      await asked(3);
+      await evaluate(`document.querySelector('[role=alertdialog]').parentElement.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))`);
+      await answered(3, false);
+      await asked(4);
+      await evaluate(`${Q}.querySelector('.btn-danger').click()`);
+      await answered(4, true);
+      // Another dialog over it cancels it, and Rust having stopped waiting shows nothing.
+      await asked(5);
+      await evaluate(`(async () => { const m = await import('./js/modal.js'); m.confirmDialog({ title: 'Underneath too', message: '' }); })()`);
+      await answered(5, false);
+      await askIt(99);
+      await until('99 heard', `window.__ask.said.length === 1`, 5_000);
+      await new Promise((r) => setTimeout(r, 200));
+      if (await evaluate(`Boolean(${Q})`)) fail('a question nobody waits for was asked');
+      await evaluate(`window.__ask.restore()`);
+      await press('Escape', 27);
+      await until('the last dialog closed', `!document.querySelector('.modal-backdrop')`, 5_000);
+      console.log('web-smoke: a question before replacing a file starts on Cancel, and Enter, Escape and a click outside all cancel');
+    }
+
     // 4z. Categories and accounts in tabs of their own (web-smoke-tabs.mjs).
     await viewTabs({ evaluate, until, fail, send, url: `http://127.0.0.1:${port}/?open=${SAMPLE_PATH.slice(1)}` });
 

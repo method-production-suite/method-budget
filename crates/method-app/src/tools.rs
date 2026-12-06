@@ -563,6 +563,8 @@ mod tests {
         // Every command the panel's scripts name is granted.
         let panel_js = [
             include_str!("../ui/js/tools.js"),
+            // The answer to a question before a save replaces a file (src/ask.rs).
+            include_str!("../ui/js/api.js"),
             include_str!("../ui/js/toolswin.js"),
             include_str!("../ui/js/apply.js"),
             // Compact Globals and Units (the full tables, charges, credits,

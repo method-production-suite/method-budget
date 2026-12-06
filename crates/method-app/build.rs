@@ -330,6 +330,8 @@ const COMMANDS: &[&str] = &[
     "update_download",
     "whats_new",
     "release_notes",
+    // The answer to a question asked in the page (src/ask.rs)
+    "answer_question",
     // Help > Licenses and Notices (src/help.rs)
     "licenses",
 ];
