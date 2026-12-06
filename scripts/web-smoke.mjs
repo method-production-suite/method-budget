@@ -8,7 +8,8 @@
 // the topsheet draws with its totals, that an edit updates the footer's grand
 // total, that the chart list and one chart are fetched only when asked for,
 // that comments written while reviewing and not downloaded yet make closing
-// the page and Stop Reviewing ask first, that New Sub-Budget from This
+// the page and Stop Reviewing ask first, that categories and accounts open in
+// tabs of their own (web-smoke-tabs.mjs), that New Sub-Budget from This
 // Category (from the keyboard's context menu) opens the row alone with its
 // total, and that the page logs no errors (a
 // Content-Security-Policy refusal among them). It also reads the page the way
@@ -33,6 +34,7 @@ import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { findChrome, launch } from './chrome-pipe.mjs';
+import { viewTabs } from './web-smoke-tabs.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = resolve(process.argv[2] || join(process.env.CARGO_TARGET_DIR || join(REPO, 'target'), 'web'));
@@ -759,6 +761,9 @@ async function main() {
       if ((await evaluate(GRAND)) !== start) fail('the total moved');
       console.log(`web-smoke: a sheet that is in the budget already says so (${lines.length} lines), and isn't added unasked`);
     }
+
+    // 4z. Categories and accounts in tabs of their own (web-smoke-tabs.mjs).
+    await viewTabs({ evaluate, until, fail, send, url: `http://127.0.0.1:${port}/?open=${SAMPLE_PATH.slice(1)}` });
 
     // 5. Nothing went wrong on the way.
     await new Promise((r) => setTimeout(r, 300));

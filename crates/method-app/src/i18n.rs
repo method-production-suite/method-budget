@@ -471,6 +471,7 @@ mod tests {
         "notes.js",
         "history.js",
         "versions.js",
+        "viewtabs.js",
         "library.js",
         "review.js",
         "compare.js",

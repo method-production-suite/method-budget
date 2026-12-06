@@ -160,12 +160,13 @@ pub const FILE: &[Entry] = &[
     item(CLOSE, "mod+shift+w"),
 ];
 
-/// File > Export: the budget as spreadsheets, each through a Save dialog
+/// File > Export: the budget as spreadsheets or JSON, each through a Save dialog
 /// (src/export.rs).
 pub const EXPORT: &[Entry] = &[
     plain("file.export_xlsx"),
     plain("file.export_csv"),
     plain("file.export_tsv"),
+    plain("file.export_json"),
     // Setup lists, a sheet or CSV file per kind (src/setup_sheets.rs).
     plain("file.export_setup_lists"),
 ];
@@ -253,6 +254,7 @@ pub const GO: &[Entry] = &[
     item("go.topsheet", "mod+shift+up"),
     item("go.up", "mod+up"),
     item("go.down", "mod+down"),
+    item("go.new_tab", "mod+shift+down"),
     SEP,
     item("go.next_account", "mod+right"),
     item("go.prev_account", "mod+left"),
