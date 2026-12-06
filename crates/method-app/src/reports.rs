@@ -107,9 +107,16 @@ mod platform {
                     ..PrintOutcome::default()
                 });
             };
-            let mut p = picked.into_path().map_err(|e| e.to_string())?;
+            let picked = picked.into_path().map_err(|e| e.to_string())?;
+            let mut p = picked.clone();
             if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
                 p.as_mut_os_string().push(".pdf");
+            }
+            if !crate::replace::may_replace(&window, &picked, [p.as_path()]) {
+                return Ok(PrintOutcome {
+                    supported: true,
+                    ..PrintOutcome::default()
+                });
             }
             Some(p)
         } else {

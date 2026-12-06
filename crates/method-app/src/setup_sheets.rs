@@ -71,9 +71,13 @@ pub async fn setup_sheet_export<R: Runtime>(
     let Some(picked) = dialog.blocking_save_file() else {
         return Ok(SheetExported::default());
     };
-    let out =
-        crate::export::with_extension(picked.into_path().map_err(|e| e.to_string())?, ex.format);
-    let files = crate::export::write_files(&state.docs(), &ex.files(&out)?)?;
+    let picked = picked.into_path().map_err(|e| e.to_string())?;
+    let out = crate::export::with_extension(picked.clone(), ex.format);
+    let files = ex.files(&out)?;
+    if !crate::replace::may_replace(&window, &picked, files.iter().map(|f| f.path.as_path())) {
+        return Ok(SheetExported::default());
+    }
+    let files = crate::export::write_files(&state.docs(), &files)?;
     Ok(ex.exported(files))
 }
 

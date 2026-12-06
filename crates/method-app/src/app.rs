@@ -277,7 +277,12 @@ fn save_doc<R: Runtime>(
             let Some(picked) = dialog.blocking_save_file() else {
                 return Ok(None);
             };
-            with_budget_extension(picked.into_path().map_err(|e| e.to_string())?)
+            let picked = picked.into_path().map_err(|e| e.to_string())?;
+            let path = with_budget_extension(picked.clone());
+            if !crate::replace::may_replace(window, &picked, [path.as_path()]) {
+                return Ok(None);
+            }
+            path
         }
     };
     // Backs up the file's previous version, saves atomically, drops the

@@ -2688,7 +2688,8 @@ field become spaces. In both, text a spreadsheet would run as a formula (startin
 
 A budget with a cell the engine can't evaluate is not exported (the message names the
 first problem): the grid counts such cells as blank, and an export must carry the real
-figures. Each file is written atomically, and an export never replaces a budget that is
+figures. Before replacing a file the Save dialog didn't ask about (an extension added to the name,
+or CSV's file per table), it asks, as every save does. Each file is written atomically, and an export never replaces a budget that is
 open in a tab. The same tables come from the command line:
 `method-budget export <file.mthd> --format xlsx|csv|tsv --out <path> [--bom]`.
 
