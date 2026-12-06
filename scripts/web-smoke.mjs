@@ -707,7 +707,10 @@ async function main() {
         const m = await import('./js/sheetimport.js');
         const invoke = (cmd, args) => window.__METHOD_WEB__.invoke('main', cmd, args);
         const picked = await invoke('sheet_import_pick', { file: { name: 'again.csv', bytes: ${JSON.stringify(Buffer.from(csv).toString('base64'))} } });
-        m.showDialog({ invoke, apply() {}, toast() {}, focus() {}, account: () => '' }, picked);
+        // The file's one sheet, offered twice.
+        picked.sheets = [picked.sheets[0], picked.sheets[0]];
+        const asked = (cmd, args) => invoke(cmd, args.request ? { ...args, request: { ...args.request, sheet: 0 } } : args);
+        m.showDialog({ invoke: asked, apply() {}, toast() {}, focus() {}, account: () => '' }, picked);
       })()`);
       const DIALOG = `document.querySelector('.si-dialog')`;
       const AGAIN = `(() => {
@@ -726,6 +729,10 @@ async function main() {
       if ((await evaluate(AGAIN)).off) fail('ticking the box does not let Import go ahead');
       await evaluate(tick);
       if (!(await evaluate(AGAIN)).off) fail('unticking the box does not stop Import');
+      // A tick is for the sheet it was given for: another sheet asks again.
+      await evaluate(tick);
+      await evaluate(`(() => { const s = document.getElementById('si-sheet'); s.value = '1'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await until('the other sheet to ask again', `(() => { const a = ${AGAIN}; return document.getElementById('si-sheet').value === '1' && a && a.shown && a.off && !document.getElementById('si-again').checked; })()`, 10_000);
       // Into a new tab there is nothing to add again.
       await evaluate(`${DIALOG}.querySelector('input[name=si-target][value=new]').click()`);
       await until('no warning for a new tab', `(() => { const a = ${AGAIN}; return a && !a.shown && !a.off; })()`, 10_000);

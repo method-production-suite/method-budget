@@ -422,6 +422,57 @@ fn a_budgets_own_export_is_known_however_it_is_saved() {
     assert!(r.again && r.lines < r.of, "{r:?}");
 }
 
+/// Every budget numbers its rows from the start, so another budget's export
+/// has this one's Row IDs, in accounts of the same numbers. The IDs alone say
+/// nothing.
+#[test]
+fn another_budgets_row_ids_are_no_sign() {
+    let b = field_station();
+    let rows = detail_csv(&b);
+    let col = |t: &str| column(&rows, t);
+    let (what, total) = (col("Description"), col("Total"));
+    let figures = [
+        "Amount Formula",
+        "Amount",
+        "X",
+        "Rate Formula",
+        "Rate",
+        "4X",
+    ]
+    .map(col);
+    // Last season's: the same chart and Row IDs, other lines at other prices.
+    let last_season = |same_price: usize| {
+        let mut rows = rows.clone();
+        for (i, r) in rows.iter_mut().enumerate().skip(1) {
+            r[what] = format!("Last season {i}");
+            r[total].clear();
+            if i > same_price {
+                for c in figures {
+                    r[c].clear();
+                }
+                r[col("Amount")] = "1".into();
+                r[col("Rate")] = (1_000_003 + 7 * i).to_string();
+            }
+        }
+        saved_again(&rows)
+    };
+    let r = repeats(&b, &last_season(0));
+    assert!(r.of > 100, "{r:?}");
+    assert!(!r.again && r.lines == 0, "{r:?}");
+    // One or two that come to the same by chance are no sign either.
+    let r = repeats(&b, &last_season(3));
+    assert!(!r.again, "{r:?}");
+    // One line of it, with a Row ID this budget has.
+    let one = [rows[0].clone(), {
+        let mut r = rows[1].clone();
+        r[what] = "Last season".into();
+        r[col("Rate")] = "99".into();
+        r[col("Rate Formula")].clear();
+        r
+    }];
+    assert!(!repeats(&b, &saved_again(&one)).again);
+}
+
 #[test]
 fn new_lines_are_not_taken_for_old_ones() {
     let b = field_station();
