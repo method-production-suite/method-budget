@@ -500,7 +500,10 @@ export function showDialog(ctx, picked, opts = {}) {
     ui.againBox.checked = st.again;
     ui.again.hidden = !show;
     if (!show) return;
-    const { lines, of } = p.repeats;
+    // Out of the same number as the Import button's (`repeats.of` leaves out
+    // lines that come to nothing).
+    const { lines } = p.repeats;
+    const of = p.line_count;
     const what = lines >= of ? t('sheetimport.again.all', { count: lines }) : t('sheetimport.again.some', { lines, of });
     const known = p.grand_total_before !== null && p.grand_total_after !== null;
     const then = known
