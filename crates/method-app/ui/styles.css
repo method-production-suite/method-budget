@@ -82,7 +82,10 @@ button {
   font: inherit;
 }
 
-:focus-visible {
+:focus-visible,
+/* A dialog starts with a button focused, which Enter presses: show which, even
+   when the dialog was opened with the mouse. */
+.modal-actions .btn:focus {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }

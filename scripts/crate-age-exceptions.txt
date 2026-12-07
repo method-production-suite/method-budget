@@ -12,3 +12,4 @@
 cookie 0.18.3  # RUSTSEC-2026-0594 for cookie (private cookie nonces can repeat after fork; through Tauri; 14 days old on 2026-12-07, remove the line then)
 curve25519-dalek 5.1.0  # RUSTSEC-2026-0620 for curve25519-dalek (AVX-512 scalar multiplication; through ed25519-dalek, which signs shared-budget changes; 14 days old on 2026-12-13, remove the line then)
 pin-project-lite 0.2.19  # ages-out 2026-12-16: all earlier versions yanked upstream (soundness fixes, no advisory); cannot pin back
+serde_json 1.0.157  # RUSTSEC-2026-0649 for serde_json, RUSTSEC-2026-0650 for serde_json (a crafted file could stop the app; 14 days old on 2026-12-21, remove the line then)
