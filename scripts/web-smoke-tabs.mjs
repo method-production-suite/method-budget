@@ -151,6 +151,8 @@ export async function viewTabs({ evaluate, until, fail, send, url }) {
   eq('the unpasted line', await evaluate(CELL(0)), lineBefore);
 
   // A view goes where it is taken, and its tab is named after it.
+  // (The Undo button may still have the focus, and it has no use for Escape.)
+  await evaluate(`${HOST()}.focus()`);
   await press('Escape');
   await is('up a level', CRUMB(), first);
   await is('named after where it is', TABS(), [own, first, `>${first}`, acct2, second]);

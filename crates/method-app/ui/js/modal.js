@@ -13,6 +13,19 @@ export function isModalOpen() {
   return open !== null;
 }
 
+// Escape closes the dialog even when nothing in it has the focus. On a Mac a
+// click on a checkbox or a button takes the focus off whatever had it and
+// gives it to nothing, so the key goes to the page, where the dialog's own
+// handler doesn't hear it. It is passed on to the dialog.
+function passEscape(e) {
+  if (e.key !== 'Escape' || e.isComposing || !open || e.target !== document.body) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  open.firstElementChild.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+}
+// (The unit tests have no document.)
+if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('keydown', passEscape, true);
+
 // Cancels the question on top (questionDialog), if there is one.
 let cancelQuestion = null;
 

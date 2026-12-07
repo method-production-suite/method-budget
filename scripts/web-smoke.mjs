@@ -749,13 +749,13 @@ async function main() {
         const d = ${DIALOG};
         const w = d && d.querySelector('.si-again');
         const ok = d && d.querySelector('.modal-actions .btn-primary');
-        return w && { shown: !w.hidden && w.getBoundingClientRect().height > 0, text: w.textContent, off: ok.disabled, focus: document.activeElement.textContent, green: Boolean(d.querySelector('.si-ok')) };
+        return w && { shown: !w.hidden && w.getBoundingClientRect().height > 0, text: w.textContent, off: ok.disabled, focus: document.activeElement.textContent, ring: getComputedStyle(document.activeElement).outlineStyle, green: Boolean(d.querySelector('.si-ok')) };
       })()`;
       const warned = await until('the warning', `(() => { const a = ${AGAIN}; return a && a.shown ? a : null; })()`, 10_000);
       for (const want of [`of the ${lines.length} lines`, 'already in this budget', 'count twice', (start / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })]) {
         if (!warned.text.includes(want)) fail(`the warning doesn't say "${want}": ${warned.text}`);
       }
-      if (!warned.off || warned.focus !== 'Cancel' || warned.green) fail(`the warning: ${JSON.stringify(warned)}`);
+      if (!warned.off || warned.focus !== 'Cancel' || warned.ring !== 'solid' || warned.green) fail(`the warning: ${JSON.stringify(warned)}`);
       const tick = `document.getElementById('si-again').click()`;
       await evaluate(tick);
       if ((await evaluate(AGAIN)).off) fail('ticking the box does not let Import go ahead');
@@ -769,7 +769,9 @@ async function main() {
       // click outside, from a dialog opened afresh each time.
       const ESCAPE = `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`;
       const OUTSIDE = `document.querySelector('.modal-backdrop').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))`;
-      for (const [how, out] of [['Escape', ESCAPE], ['a click outside', OUTSIDE]]) {
+      // On a Mac, a click on the box leaves nothing focused.
+      const LOST = `(() => { document.activeElement.blur(); ${ESCAPE}; })()`;
+      for (const [how, out] of [['Escape', ESCAPE], ['Escape with nothing focused', LOST], ['a click outside', OUTSIDE]]) {
         await evaluate(tick);
         await evaluate(out);
         await until(`${how} to close the warning`, `!${DIALOG}`, 5_000);
@@ -780,7 +782,7 @@ async function main() {
         if (!fresh.off || fresh.focus !== 'Cancel') fail(`the warning, opened again: ${JSON.stringify(fresh)}`);
       }
       // And every question in the page: backing out is never a yes.
-      for (const [how, out] of [['Escape', ESCAPE], ['a click outside', `document.querySelector('.modal-backdrop, .popover-backdrop').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))`]]) {
+      for (const [how, out] of [['Escape', ESCAPE], ['Escape with nothing focused', LOST], ['a click outside', `document.querySelector('.modal-backdrop, .popover-backdrop').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))`]]) {
         const wrong = await evaluate(`(async () => {
           const m = await import('./js/modal.js');
           let acted = 0;
