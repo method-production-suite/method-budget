@@ -17,20 +17,22 @@ missing pieces), **[missing]** not started. Size: **S** a day or two, **M** abou
 
 ## Waiting on the owner
 
-Updated 2026-12-05. Only what needs the owner's answer, hands or yes; everything else on
+Updated 2026-12-07. Only what needs the owner's answer, hands or yes; everything else on
 this page goes ahead without waiting.
 
 ### Release go-aheads
 
-- **0.10.0: the release PR (#163) is merged; not tagged yet (2026-12-05).** The yes given
-  before the pause isn't used: three security advisories (cookie, curve25519-dalek, url)
-  landed since, so the release commit is redone after their fix, the rehearsal runs on it,
-  and the owner's yes is asked again through MOrg for that commit. The rehearsal waits until
-  16 December, when pin-project-lite 0.2.19 is 14 days old (every earlier version was
-  yanked, and the release check takes no age-out exception); MOrg chose that over an override. It carries decision 103 (signed names, roles tied to keys; history format 5),
-  the hardened updater (method-update fa7d430, whose administrator hand test has passed), and
-  the security review's fixes. Its notes say near the top that everyone who shares a budget
-  updates together, since 0.9.0 and older refuse a shared folder at format 5.
+- **0.10.0: ready to rehearse on 16 December; not tagged yet.** The version was bumped in
+  #163; what has merged since is in its notes. The rehearsal waits for
+  pin-project-lite 0.2.19 to be 14 days old (every earlier version was yanked, and the release check takes no
+  age-out exception); MOrg chose that over an override. Once it is green, the owner's yes is
+  asked again through MOrg for that exact commit: the yes given before the pause isn't used.
+  The Replace question, Open in New Tab and the import warning passed by hand on a virtual
+  Mac on 2026-12-07 (main at cf1a99c; #180's fixes rechecked at fbd3006). It carries decision
+  103 (signed names, roles tied to keys; history format 5), the hardened updater (its
+  administrator hand test has passed) and the security review's fixes. Its notes say near
+  the top that everyone who shares a budget updates together, since 0.9.0 and older refuse a
+  shared folder at format 5.
 - **The release after carries decisions 104 and 105, planned for mid-December** (each change
   names the one before it; invite links carry the owner's key). Their records are
   written (docs/decisions.md, entries 104 and 105, each with a recommendation) and with the owner through MOrg, so the testers starting on 25 January (moved by the owner on 2026-12-05) never meet a forced update.
@@ -222,12 +224,6 @@ the screen-reader check.
       window. Quit, then `open -a "Method Budget" --args --check-for-updates`: the toolbar
       says "Checking for updates…", then the answer. Open a budget and quit: the data
       folder's `recent.json` is a list with `path` and `opened` for it.
-
-- [ ] **A category or account in its own tab** (D106; on the next build; about two minutes): open
-      the Field Station sample, right-click a category, Open in new tab; middle-click an
-      account (it opens behind). Change a figure in one tab and look at it in another, then
-      undo. Cmd+W closes the tab in front only. File > Export Spreadsheet, CSV or JSON >
-      JSON, then open that file.
 
 - [ ] **Signed changes and Remove person** (3.18; D89; on the next build after this
       branch merges): on two computers sharing a test copy through a synced folder, set a
