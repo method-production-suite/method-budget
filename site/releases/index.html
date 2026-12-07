@@ -63,7 +63,7 @@
       <ul>
         <li><strong>Shared budgets move to a new format.</strong> Once someone on 0.10.0 opens a shared budget that has roles, it moves to a new format, and Method Budget 0.9.0 and older can't read it.</li>
         <li><strong>What someone on an older version sees.</strong> Their app still opens the budget's file, on its own. It says the shared changes are newer than it reads, and nothing they change there is shared.</li>
-        <li><strong>So update first.</strong> Before you open a shared budget in 0.10.0, make sure everyone who shares it has 0.10.0 too. Help &gt; Check for Updates gets it.</li>
+        <li><strong>So update first.</strong> Before you open a shared budget in 0.10.0, make sure everyone who shares it has 0.10.0 too. On a Mac, Help &gt; Check for Updates gets it. On Windows and Linux, download it from methodbudget.com.</li>
       </ul>
       <h3>Shared budgets you can trust</h3>
       <ul>
@@ -76,6 +76,18 @@
       <ul>
         <li><strong>Checked before they install.</strong> On a Mac, an update is installed only if the new copy is signed by the same developer as the app you have. If it isn't, it's left out and your copy stays as it is.</li>
         <li><strong>No going back.</strong> Once a version has been downloaded and checked, an older one is never offered in its place.</li>
+        <li><strong>Windows and Linux hear about new versions.</strong> From this version on, the toolbar says when there is a newer one, with a Download button that opens methodbudget.com. Nothing is downloaded for you. Help &gt; Check for Updates Automatically turns the check off.</li>
+      </ul>
+      <h3>Work in more than one place</h3>
+      <ul>
+        <li><strong>A category or account in its own tab.</strong> Right-click one and choose Open in new tab, middle-click it, or press Shift+Cmd+Down (Shift+Ctrl+Down on Windows and Linux). It is the same budget, with one file and one undo history, so a change in one tab shows in the others.</li>
+        <li><strong>Exports are easier to find.</strong> File &gt; Export is now Export Spreadsheet, CSV or JSON. JSON is a full copy of the budget for other programs to read, and Method Budget opens it again.</li>
+      </ul>
+      <h3>Fewer surprises</h3>
+      <ul>
+        <li><strong>A sheet you already imported isn't added twice by accident.</strong> When at least half of a sheet's lines are in the budget already, Import Spreadsheet says so, shows what the grand total would become, and waits for you to tick Add them again.</li>
+        <li><strong>Scripts that import a sheet twice need a change.</strong> The command line's import now needs <code>--again</code> for that, and an assistant using the MCP server needs <code>again: true</code>.</li>
+        <li><strong>Saving asks before it replaces a file.</strong> A CSV export writes several files, and exporting again used to replace them without asking. Every save and export now asks first, and the question starts on Cancel.</li>
       </ul>
       <h3>Steadier with big and shared budgets</h3>
       <ul>
@@ -88,6 +100,7 @@
       </ul>
       <h3>Fixed</h3>
       <ul>
+        <li><strong>Security updates.</strong> Several of the libraries Method Budget is built on now have their latest security fixes.</li>
         <li><strong>Linux: a middle click no longer pastes into the budget.</strong> Closing a tab with the middle button, or opening a row in one, could paste the text you last selected into the selected cells. Undo took it back.</li>
         <li><strong>Windows and Linux: backing out of the question after a crash.</strong> In 0.9.0 and older, when you saved a budget recovered after a crash, the app asked before replacing its file. On Windows and Linux, backing out of that question (Escape, or closing it) saved the recovered budget over the file anyway. If that happened to you, File &gt; Revert to Backup has the older one; it keeps the last ten versions. Backing out of any question now changes nothing.</li>
         <li><strong>Mac: Escape closes a dialog after a click in it.</strong> Clicking a checkbox or a button in a dialog could leave Escape doing nothing.</li>
