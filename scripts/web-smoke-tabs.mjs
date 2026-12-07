@@ -133,6 +133,23 @@ export async function viewTabs({ evaluate, until, fail, send, url }) {
   await is('the account', CRUMB(), acct);
   eq('the undone line', await evaluate(CELL(0)), lineBefore);
 
+  // A middle click pastes nothing (Linux pastes the text last selected). Only
+  // Linux does it by itself, so elsewhere the paste is made here; the same one
+  // without the click does go in, or this would prove nothing.
+  const PASTE = `(() => { const d = new DataTransfer(); d.setData('text/plain', '777'); document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); })()`;
+  const RATE = `${HOST()}.querySelectorAll('tbody tr')[0].cells[${rateCell}]`;
+  await click(RATE);
+  await click(RATE, { button: 'middle' });
+  await evaluate(PASTE);
+  await pause(700);
+  eq('the total after a middle click', await evaluate(GRAND), grand);
+  if (await evaluate(DIRTY)) fail('a middle click pasted');
+  await evaluate(PASTE);
+  await until('a paste without one', `${GRAND} !== ${JSON.stringify(grand)}`, 8_000);
+  await click(`document.getElementById('btn-undo')`);
+  await is('the paste undone', GRAND, grand);
+  eq('the unpasted line', await evaluate(CELL(0)), lineBefore);
+
   // A view goes where it is taken, and its tab is named after it.
   await press('Escape');
   await is('up a level', CRUMB(), first);
