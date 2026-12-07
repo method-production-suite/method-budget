@@ -1118,9 +1118,22 @@ function wireClipboard() {
   document.addEventListener('cut', (e) => {
     if (copy(e, true)) clearCells(grid.editableCells(), 'cut');
   });
+  // Linux pastes the text last selected on a middle click, at the cursor and
+  // not where the click was. Here that button opens and closes tabs, so such a
+  // paste would change cells nobody meant to. Cancelling the button's release
+  // stops it (cancelling the click doesn't); a text field keeps it. One that
+  // comes anyway, before a key is pressed, isn't for the grid.
+  let middle = -Infinity;
+  document.addEventListener('mouseup', (e) => {
+    if (e.button !== 1) return;
+    middle = performance.now();
+    if (!isTextField(e.target)) e.preventDefault();
+  }, true);
+  document.addEventListener('keydown', () => (middle = -Infinity), true);
   document.addEventListener('paste', (e) => {
     if (!gridHasClipboard() || !e.clipboardData) return;
     e.preventDefault();
+    if (performance.now() - middle < 500) return;
     // Copied rows go in as rows above the selection (clipboard.js); any
     // other text is pasted into cells.
     const text = e.clipboardData.getData('text/plain');
