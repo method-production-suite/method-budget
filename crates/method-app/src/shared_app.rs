@@ -112,13 +112,22 @@ pub fn this_person(actor: ActorId) -> Person {
 /// it (docs/research/collaboration.md, 4.7). A log that can't be read
 /// leaves the budget open on its own, with the reason as a notice.
 pub fn open_joining(path: &std::path::Path) -> Result<Session, String> {
+    open_joining_from_link(path, None)
+}
+
+/// [`open_joining`], for someone joining from a link that names the owner's
+/// key (decisions.md, entry 105): it is checked from the first change read.
+pub fn open_joining_from_link(
+    path: &std::path::Path,
+    link: Option<method_core::log::PublicKey>,
+) -> Result<Session, String> {
     let mut s = Session::open(path)?;
     // A log folder beside it, or one a start-again left half moved in
     // (docs/research/owner-key.md, part 1), which opening finishes.
     if method_format::log::is_shared(path) {
         let actor = this_actor()?;
         let me = this_person(actor);
-        if let Err(e) = s.join_shared(actor, me) {
+        if let Err(e) = s.join_shared_from_link(actor, me, link) {
             s.set_notice(format!(
                 "This budget has a change log beside it that couldn't be read, so it opened on its own: {e}"
             ));
@@ -648,21 +657,8 @@ pub async fn share_join_from_link<R: Runtime>(
             if info.budget_id != l.budget {
                 return Err(shared::wrong_budget(&l.file));
             }
-            // The owner's key the link names is remembered before the folder
-            // is read (decisions.md, entry 105).
-            if let (Some(key), Some(dir)) = (l.owner, method_format::log::owner_keys_dir()) {
-                let now = shared::iso_now();
-                method_format::log::expect_owner_key(&dir, &path, &info, actor, key, &now)
-                    .map_err(|e| {
-                        if e.0 == method_format::log::NOT_LINKS_OWNER {
-                            crate::i18n::tr("shared.link_owner")
-                        } else {
-                            e.0
-                        }
-                    })?;
-            }
             let safety = window.state::<crate::safety_app::Safety>();
-            let id = crate::safety_app::open_path(&state, &safety, &path)?;
+            let id = crate::safety_app::open_path_from_link(&state, &safety, &path, l.owner)?;
             crate::safety_app::refresh_menu(window.app_handle());
             id
         }
@@ -670,6 +666,24 @@ pub async fn share_join_from_link<R: Runtime>(
     let mut s = state.lock_doc(Some(id))?;
     // What reached the folder since, the invite included.
     s.share_tick(Instant::now());
+    // Open already: read again by the owner's key this link names.
+    let by_link = s.with_shared(|log, budget| {
+        let any = method_session::collab::SharedLog::as_any_mut(log);
+        match any
+            .downcast_mut::<shared::SharedDoc>()
+            .map(|sh| sh.go_by_link(&l))
+        {
+            Some(Ok(Some(b))) => {
+                *budget = b;
+                (Ok(()), true)
+            }
+            Some(Err(e)) => (Err(e), false),
+            _ => (Ok(()), false),
+        }
+    });
+    if let Some(Err(e)) = by_link {
+        return Err(e);
+    }
     let result = match s.shared_mut() {
         Some(sh) => {
             sh.set_me(me);

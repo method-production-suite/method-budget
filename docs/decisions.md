@@ -5672,8 +5672,8 @@ keeping numbers only; asked through MOrg, the owner said yes to chaining changes
 the release after 0.10.0. Docs/FORMAT.md, "Chained changes", has the rules and docs/APP.md what
 a person sees; this records the choices.
 
-- **What is chained.** A signed change gains `prev`, the SHA-256 of its author's change before
-  it, and `heads`, the same for the last change seen from each person in `deps`. The hash covers
+- **What is chained.** A signed change gains `prev`, the SHA-256 of the last change its author
+  signed before it, and `heads`, the same for each other person in `deps`. The hash covers
   the change's line as signed, signature included. `method_core::log::chain` follows the hashes
   (`Seen::saw`), and a removal, a cancelled invite, the removal of an inviter, and the owner's
   first role and key go by exactly what they name. The change the remover had taken in stands
@@ -5689,28 +5689,42 @@ a person sees; this records the choices.
   names the last one before it; below that, numbers count as they did. Someone who still has the
   old version open when the budget moves on goes on writing as before, and it is all taken in.
   But whoever has made a chained change, or seen one, chains theirs: a change that doesn't is
-  refused (`chain::why::MISSING`).
-- **A head is the last change in effect.** The proposal said the last change seen. A refused
-  change also uses its number, and if a head could name one, the chain would run through
-  something nobody took in, and removing a person could leave out work that everyone had. So
-  heads and `prev` skip refused numbers, and a change counts only if its `prev` leads to its
-  author's last change in effect, directly or through refused ones.
+  refused (`chain::why::MISSING`). What its author had seen counts where that number was only
+  ever taken by a chained change, so nothing that arrives later turns an older change away.
+- **What a person signed is named, in effect or not.** Whether a change is in effect can turn
+  back: a removal leaves it out, and a removal of the remover brings it in again. Whether a change is
+  signed with its author's key doesn't turn with roles or removals. And nothing written by
+  someone else in a person's place is signed with that person's key, so none is ever in their
+  chain.
+- **Which earlier change is named is never a reason to refuse.** Otherwise a change that goes
+  missing for a while and returns would cost the work made meanwhile. Instead a removal, and
+  every change that judges others, names all the ends of each person's chain it had (nearly
+  always one), so it covers everything of theirs it had seen however they linked it. A
+  change is refused only while the one it names isn't here and its author's signed change just
+  before it is another: a fork, until the one it names arrives.
+- **The same key twice is one key.** Someone whose key was out when they wrote puts it in again;
+  when the first comes back, the second, if chained, no longer counts against their change.
+- **The first signed change isn't chained**: there is nothing signed before it to name.
 - **What can't be followed isn't kept.** If a removal names a change that this computer doesn't
   have under its number, that person's chained and earlier changes up to it wait out until it
   arrives. Keeping them would let others stand in for them.
 - **Two changes with one number** are refused as before (decision 89), now with these rules
-  among the ones each has to pass, and a removal by someone who had seen one of the two settles
-  them.
+  among the ones each has to pass, and removing their author settles
+  them: the one the remover had, or had first, is the one seen.
 - **Cost.** In the file each hash is 64 characters, plus the person's id in `heads`: about 80
-  bytes a change and 135 more per person in the budget. No new crate.
+  bytes a change and 140 more per other person in the budget. No new crate.
 - **Left as it was.** Changes from before the chain go by number.
 
 Tests. Engine: what a change names; seven kinds of substitute after a removal in 24 orders each,
 one by one and all at once; a computer that never gets the real changes, and then does; a planted
-change in someone's number; a fork without a removal and then with one; a person let back in; old
-and mixed histories; a change that leaves the chain; a cancelled invite; the owner's first role;
-and a property test of forks, forgeries, removals and old and new writers in random orders
-(`forks_removals_and_mixed_formats_converge_in_any_order`, 32 seeds; 600 run once). Format, with
+change in someone's number; a fork without a removal and then with one; a person let back in; a
+removal undone after they were, and other ways a change comes back after work was made without
+it; a removal of someone who linked their changes oddly; old and mixed histories; a change that leaves the chain; a cancelled invite; the owner's first role;
+and a property test of forks, forgeries, removals by the owner, a co-owner and admins that are
+undone in turn, and old and new writers, in random orders
+(`forks_removals_and_mixed_formats_converge_in_any_order`, 16 histories; 2,000 run once): every
+computer ends alike, and nothing by anyone who kept to the app is left out for its place in a
+chain. Format, with
 real signatures: opening leaves every byte and an edit raises the format; old and new versions in
 one folder, rolled segments included; a removal through the folder; a hash is the same once read
 back. The fuzz target for the shared folder hashes and follows what it reads.
@@ -5722,10 +5736,13 @@ Someone joining from a link (decision 97) remembers the first owner key they see
 through MOrg, the owner said yes, for the same release as 104.
 
 - **The link gains `o`**, the owner's public key (64 hex characters), as the inviter's app
-  remembers it. The newcomer's computer remembers it before reading the folder
-  (`method_format::log::expect_owner_key`). If the budget's owner signs with another key, or the
+  remembers it. The newcomer's computer checks it from the first change it reads
+  (`method_format::log::open_from_link`). If the budget's owner signs with another key, or the
   budget has the invite but no key of the owner's, it doesn't join: "This budget's owner isn't
   the one the link names. Ask whoever sent it."
+- **A link's key is kept only once it checks out.** It is held while the budget is open and
+  written only when the budget's owner turns out to sign with it, so a wrong link leaves the
+  right one working.
 - **A link never replaces a key already remembered.** A computer that remembers another key for
   that budget, or for the one it knew at that place, refuses the link and keeps what it has.
 - **An owner who really moved.** Trust the New Key… (decision 95) is offered in the budget that
@@ -5738,7 +5755,7 @@ through MOrg, the owner said yes, for the same release as 104.
 
 Tests: the link with and without a key, and with a broken one; joining with the key, with another
 one (nothing is written), without one, after the owner moved and the key is trusted, and where the
-owner has no key; a remembered key kept; nothing remembered on the owner's own computer.
+owner has no key; a wrong link and then the right one; a remembered key kept; nothing remembered on the owner's own computer.
 
 ## 106. A category or account in its own tab, and JSON in the Export menu (2026-12-06)
 

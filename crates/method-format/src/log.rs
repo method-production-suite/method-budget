@@ -639,9 +639,10 @@ struct FileChange {
     prev: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     deps: BTreeMap<String, u64>,
-    /// The hash of the last change in effect of each actor in `deps`.
+    /// The hash of the last change each other actor in `deps` signed, or
+    /// several (the ends of their chain).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    heads: BTreeMap<String, String>,
+    heads: BTreeMap<String, Vec<String>>,
     lamport: u64,
     time: String,
     label: String,
@@ -861,7 +862,9 @@ fn file_change(c: &Change, sig: Option<String>) -> FileChange {
         actor: c.actor.hex(),
         seq: c.seq,
         prev: c.chain.as_ref().and_then(|c| c.prev).map(|h| h.hex()),
-        heads: heads.map(|(a, h)| (a.hex(), h.hex())).collect(),
+        heads: heads
+            .map(|(a, h)| (a.hex(), h.iter().map(ChangeHash::hex).collect()))
+            .collect(),
         deps: c.deps.0.iter().map(|(a, s)| (a.hex(), *s)).collect(),
         lamport: c.lamport,
         time: c.time.clone(),
@@ -888,7 +891,8 @@ pub fn change_from_json(line: &str) -> Result<Change, String> {
         .iter()
         .map(|(a, h)| {
             let actor = ActorId::parse(a).ok_or_else(|| format!("bad actor {a:?}"))?;
-            Ok((actor, hash(h)?))
+            let hashes = h.iter().map(|h| hash(h)).collect::<Result<_, _>>()?;
+            Ok((actor, hashes))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
     let chain = (prev.is_some() || !heads.is_empty()).then_some(Chain { prev, heads });
@@ -1481,6 +1485,19 @@ pub fn open_in(
     ids: Ids,
     owner_keys: Option<&Path>,
 ) -> Result<(Shared, LoadReport), LogFileError> {
+    open_from_link(path, actor, ids, owner_keys, None)
+}
+
+/// [`open_in`], with the owner's key as an invite link names it (decisions.md,
+/// entry 105). Checked like a remembered one when none is remembered, and not
+/// written anywhere: the link may be wrong.
+pub fn open_from_link(
+    path: &Path,
+    actor: ActorId,
+    ids: Ids,
+    owner_keys: Option<&Path>,
+    link: Option<PublicKey>,
+) -> Result<(Shared, LoadReport), LogFileError> {
     finish_replacement(path)?;
     let dir = LogDir::for_budget(path);
     if !dir.exists() {
@@ -1498,6 +1515,11 @@ pub fn open_in(
     // folder now holds another budget than the one this computer knew here.
     if let Some(d) = owner_keys {
         if let Some(key) = carried_owner_key(d, path, &info)? {
+            log.pin_owner_key(key);
+        }
+    }
+    if let Some(key) = link.filter(|_| actor != info.genesis.actor) {
+        if log.owner_key_pin().is_none() {
             log.pin_owner_key(key);
         }
     }
@@ -2335,33 +2357,21 @@ pub fn trusted_owner_key(dir: &Path, info: &BudgetInfo) -> Option<PublicKey> {
     remembered_owner_key(&trusted_dir(dir), info)
 }
 
-/// What a person joining from a link is told when the owner's key isn't the
-/// one the link names.
-pub const NOT_LINKS_OWNER: &str =
-    "This budget\u{2019}s owner isn\u{2019}t the one the link names. Ask whoever sent it.";
-
-/// Remembers in `dir` the owner's key an invite link names (decisions.md,
-/// entry 105), before the budget at `path` is read: from then on a different
-/// key in the owner's name is kept out. A key this computer remembers
-/// already stays; when it is another one, and not one the person chose to
-/// trust, the link is refused ([`NOT_LINKS_OWNER`]). Nothing is remembered
-/// on the owner's own computer (`person` is the owner).
-pub fn expect_owner_key(
+/// Remembers `key` as the owner's for this budget, unless another is
+/// remembered: the key an invite link named, once the budget's owner turned
+/// out to sign with it (decisions.md, entry 105).
+pub fn keep_owner_key(
     dir: &Path,
     path: &Path,
     info: &BudgetInfo,
-    person: ActorId,
     key: PublicKey,
     time: &str,
 ) -> Result<(), LogFileError> {
-    if person == info.genesis.actor {
+    if remembered_owner_key(dir, info).is_some() {
         return Ok(());
     }
-    match carried_owner_key(dir, path, info)? {
-        None => write_owner_key(dir, info, key, time),
-        Some(k) if k == key || trusted_owner_key(dir, info) == Some(k) => Ok(()),
-        Some(_) => Err(LogFileError(NOT_LINKS_OWNER.into())),
-    }
+    write_owner_key(dir, info, key, time)?;
+    note_budget(dir, path, info, Some(key), time)
 }
 
 /// Whether the log folder beside this budget now belongs to another budget

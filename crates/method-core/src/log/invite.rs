@@ -128,7 +128,7 @@ pub fn cut(
     if bounds
         .cancels
         .iter()
-        .any(|c| c.invite == invite && !c.seen.saw(chains, me.id, hash))
+        .any(|c| c.invite == invite && !c.seen.saw(chains, change, hash))
     {
         return Some(why::CANCELLED);
     }
@@ -137,7 +137,7 @@ pub fn cut(
         // A removal the invite was made after doesn't count: the inviter
         // was given a role again before inviting.
         if bounds.removals.iter().any(|r| {
-            r.person == inviter && !rec.deps.includes(r.id) && !r.seen.saw(chains, me.id, hash)
+            r.person == inviter && !rec.deps.includes(r.id) && !r.seen.saw(chains, change, hash)
         }) {
             return Some(why::CANCELLED);
         }

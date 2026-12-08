@@ -1754,7 +1754,7 @@ segment, and every segment holding one has `format` 5. A program that reads only
 the folder as newer than it reads, as above. A log without roles never reaches 5.
 
 It is 6 from the first chained change on (decisions.md, entry 104): the computer writing the
-first change with `heads` raises it before writing the segment, and every segment holding one
+first change with `prev` or `heads` raises it before writing the segment, and every segment holding one
 has `format` 6; segments without one keep the format they were written at, byte for byte. A
 program that reads only version 5 (Method Budget 0.10.0 and older) refuses the folder as newer
 than it reads, as above. Opening a budget never raises it to 6: what a program writes by itself (a key, a
@@ -1786,9 +1786,9 @@ sequence, all by `actor`.
 |---|---|
 | `actor` | The computer (or a program on it) that made it: 32 random bytes as 64 hex characters. Its public key is a separate `key` op. |
 | `seq` | This actor's count, from 1 with no gaps. `(actor, seq)` names the change. |
-| `prev` | In a chained change, the hash of this actor's change before it (Chained changes), 64 hex characters. |
+| `prev` | In a chained change, the hash of the last change this actor signed before it (Chained changes), 64 hex characters. |
 | `deps` | The last `seq` the author had seen from each actor (a version vector; actors at 0 are left out). A reader holds a change until everything in `deps` has been applied. |
-| `heads` | In a chained change, the hash of the last change in effect of each actor in `deps` (Chained changes). |
+| `heads` | In a chained change, for each other actor in `deps`, a list of hashes: the last change they signed, or every end of their chain (Chained changes). |
 | `lamport` | 1 + the highest `lamport` the author had seen. Two writes to one field are settled by `(lamport, actor, seq, index)`: the higher wins everywhere. Wall clocks decide nothing. |
 | `time` | The author's wall clock, ISO 8601, shown but never used to order anything. |
 | `label` | What the person did, in the words the application's undo uses. |
@@ -1808,7 +1808,8 @@ doesn't match and is treated like an altered one.
 
 **Keys.** An actor publishes its public key with a `key` op in a change of its own, signed
 by that key; from that change on, every change of that actor must be signed with it. A key
-is published once per actor and doesn't change (a second `key` is refused). A program that
+is published once per actor and doesn't change (a second `key` is refused; see Chained changes
+for the same key again). A program that
 writes for a person (`acts_for`) signs with the person's key: the change holding its
 `acts_for`, or its own `key`, must be signed with the key the person published, and the
 person's `key` must be within the change's `deps`. Private keys never go into the folder;
@@ -1829,16 +1830,22 @@ published key is refused too.
 
 **Chained changes** (decisions.md, entry 104). A signed change names by hash the changes it
 follows. A change's hash is the SHA-256 of its canonical line, its `sig` included, as a reader
-rebuilds it. `heads` gives, for each actor in `deps`, the hash of that actor's last change in
-effect where the author wrote (one whose number was used only by a refused change is left out
-or goes back to the one before it), and `prev` is the same for the author's own changes: left
-out when none of theirs is in effect yet. Both are within what is signed.
+rebuilds it. `prev` is the last change its author signed with their key before it, in effect or
+not, and is left out when there is none. `heads` gives, for each other actor in `deps`, the last
+change that actor signed, as a list of one hash; an actor who signed nothing is left out. A
+change that judges others (one holding a `grant`, `revoke`, `invite`, `key` or `cancel_invite`)
+lists every end of that actor's chain it had: enough hashes to lead, by `prev`, to every chained
+change of theirs it had, one a number (the one in effect, or the first that arrived). A change
+that isn't signed with the actor's own key is never named. Both fields are within what is
+signed. A change with neither isn't chained, which the budget's first signed change never is.
 
-What a chained change *had seen* is then exact: the change each head names, the one that
-names as its `prev`, and so on down to a change that isn't chained, below which numbers count
-as they did. A change with a number in `deps` that isn't reached this way was not seen. When a
-change on the way isn't in the folder, what is below it isn't reached; it is if that change
-arrives. Seeing a change is exact in:
+What a chained change *had seen* of another actor is then exact: the changes `heads` name, the
+one each names as its `prev`, and so on down to one that isn't chained or has no `prev`, below
+which changes that aren't chained count by number, as they did. With no head for an actor, only
+their changes that aren't chained count, by number. A change with a number in `deps` that isn't
+reached this way was not seen. When a change on the way isn't in the folder, what is below it
+isn't reached; it is if that change arrives. Its author's own changes it had seen by number.
+Seeing a change is exact in:
 
 - a `revoke`'s cutoff (below): a change of that person's with a number within the `revoke`'s
   `deps` that the `revoke` hadn't seen is refused, whatever its own `deps` claim;
@@ -1847,11 +1854,13 @@ arrives. Seeing a change is exact in:
   they hadn't seen is refused.
 
 A reader refuses and lists a change (reason prefix `chain: `) that is chained but not signed;
-whose `heads` name an actor not in `deps`, or whose own head isn't its `prev`; whose `prev`
-doesn't lead to its author's last change in effect before it, directly or through refused
-changes; or that isn't chained though its author made a chained change before, or its `deps`
-include one. Two changes with one number are settled as before, with these rules among those
-each has to pass.
+whose `heads` name its own author, an actor not in `deps`, or nothing for an actor; whose `prev`
+isn't among its author's changes here, while a signed change of theirs with the number just
+before it is in effect; or that isn't chained though its author made a chained change before it,
+or its `deps` include a number that was taken by a chained change and no other. Which of its
+author's changes `prev` names is never a reason. Two changes with one number are settled as
+before, with these rules among those each has to pass. A chained change may publish its author's
+key again, when it is the same key.
 
 **Strangers to the first role.** The owner's first change holding a `grant` judges changes
 that never saw it in the same way: a change by an actor it didn't know of (no change within
@@ -1883,9 +1892,10 @@ sees it, outside the folder (the reference implementation keeps
 `$METHOD_OWNER_KEYS`), and from then on refuse and list a change by the owner that publishes
 or is signed with any other key. Such a reader writes nothing until the person trusts the new
 key. Nothing about it is written into the folder. An invite link may name the owner's key
-(decisions.md, entry 105), which is then remembered before the folder is read; a key the
-person chose to trust is also kept in `owner-keys/trusted/`, in the same form. It also keeps, per budget file, which
-budget it knew there, its owner and the owner's key; a log with a new budget id beside that
+(decisions.md, entry 105): when none is remembered, it is checked while the budget is open, and
+remembered only once the owner turns out to sign with it. A key the person chose to trust is
+also kept in `owner-keys/trusted/`, in the same form. The reader also keeps, per budget file,
+which budget it knew there, its owner and the owner's key; a log with a new budget id beside that
 file whose genesis actor isn't that owner is refused, and the owner's key it knew is
 remembered for the new budget too (a different key is then held, as above).
 

@@ -455,6 +455,16 @@ pub(crate) fn put_in_front(
 /// front; an untouched Untitled budget alone in the window gives its tab up
 /// to the file. A file that can't be read leaves everything as it was.
 pub fn open_path(state: &AppState, safety: &Safety, path: &Path) -> Result<DocId, String> {
+    open_path_from_link(state, safety, path, None)
+}
+
+/// [`open_path`], for someone joining from a link that names the owner's key.
+pub fn open_path_from_link(
+    state: &AppState,
+    safety: &Safety,
+    path: &Path,
+    link: Option<method_core::log::PublicKey>,
+) -> Result<DocId, String> {
     let open = state.docs().find_file(path);
     let id = match open {
         Some(id) => {
@@ -463,7 +473,7 @@ pub fn open_path(state: &AppState, safety: &Safety, path: &Path) -> Result<DocId
         }
         None => {
             // A budget with a change log beside it is joined (src/shared_app.rs).
-            let opened = crate::shared_app::open_joining(path)?;
+            let opened = crate::shared_app::open_joining_from_link(path, link)?;
             let instead = state.docs().lone_untouched();
             put_in_front(state, safety, opened, instead)?
         }

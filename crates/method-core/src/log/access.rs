@@ -324,7 +324,7 @@ impl Bound {
     /// Whether `change` has a number this one had seen, and isn't the change
     /// it had seen there (decisions.md, entry 104).
     fn displaces(&self, chains: &Chains, change: &Change, hash: Option<ChangeHash>) -> bool {
-        self.seen.deps.includes(change.id()) && !self.seen.saw(chains, change.id(), hash)
+        self.seen.deps.includes(change.id()) && !self.seen.saw(chains, change, hash)
     }
 }
 
@@ -350,7 +350,7 @@ impl Removal {
         hash: Option<ChangeHash>,
     ) -> bool {
         (person == self.person || change.actor == self.person)
-            && !self.seen.saw(chains, change.id(), hash)
+            && !self.seen.saw(chains, change, hash)
             && (self.seen.deps.includes(change.id()) || !change.deps.includes(self.id))
     }
 }

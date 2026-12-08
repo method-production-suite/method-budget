@@ -11,13 +11,19 @@
 //! the remover had seen is refused on every computer, whichever of the two
 //! arrives first, and the one the remover had taken in stands.
 //!
-//! - A head is the hash of the last change of that person's **in effect**
-//!   where the author wrote. A number whose change was refused is skipped:
-//!   otherwise a forged change, refused everywhere, could stand in the chain
-//!   in the place of a real one.
+//! - What is named is what a person **signed**, in effect or not. Whether a
+//!   change is in effect can turn more than once, as removals are made and
+//!   undone; whether it is signed with its author's key can't. A change
+//!   that isn't is never named, so nothing put under someone's number by
+//!   others is ever in their chain.
+//! - A change is never refused for which of its author's signed changes it
+//!   names. A removal names every end of the removed person's chain it had
+//!   ([`Chain::heads`] may hold several), so it covers all it had seen
+//!   however that person linked it.
 //! - The chain starts at each person's first change that carries one. What
-//!   came before it goes by its number, as it did.
-//! - A change that should be on the chain but can't be followed to from the
+//!   came before it goes by its number, as it did, and only for changes that
+//!   aren't chained.
+//! - A change that should be on the chain but can't be followed to from a
 //!   head, because the change between isn't here, isn't on it. It is weighed
 //!   again if the missing change arrives.
 //!
@@ -26,7 +32,7 @@
 //! its signature included.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use super::clock::{ChangeId, Frontier};
@@ -58,16 +64,17 @@ impl fmt::Debug for ChangeHash {
 /// What a chained change names by hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chain {
-    /// Its author's change before it: none when it is the first in effect.
+    /// The last change its author signed before it: none when it is the first.
     pub prev: Option<ChangeHash>,
-    /// For each actor in `deps`, the last change of theirs in effect.
-    pub heads: BTreeMap<ActorId, ChangeHash>,
+    /// For each other actor in `deps`, the last change they signed; in a change
+    /// that judges others ([`judges`]), every end of their chain.
+    pub heads: BTreeMap<ActorId, Vec<ChangeHash>>,
 }
 
 /// Why a change doesn't follow the chain, in words for the list of changes
 /// kept aside. Each starts the reason after [`super::refused::CHAIN`].
 pub mod why {
-    pub const PREV: &str = "it doesn't follow its author's change before it";
+    pub const PREV: &str = "it follows another change than the one before it";
     pub const MISSING: &str = "it doesn't name the change before it, and changes after it do";
     pub const UNSIGNED: &str = "it names the change before it but isn't signed";
     pub const MALFORMED: &str = "it names a change by someone it hadn't seen";
@@ -77,29 +84,34 @@ pub mod why {
 /// What a change had seen: numbers, and hashes when it is chained.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
+    /// Who made it: what they had seen of their own goes by number.
+    by: ActorId,
     pub deps: Frontier,
     /// `None` for a change from before the chain: numbers only.
-    pub heads: Option<BTreeMap<ActorId, ChangeHash>>,
+    pub heads: Option<BTreeMap<ActorId, Vec<ChangeHash>>>,
 }
 
 impl Seen {
     pub fn of(change: &Change) -> Seen {
         Seen {
+            by: change.actor,
             deps: change.deps.clone(),
             heads: change.chain.as_ref().map(|c| c.heads.clone()),
         }
     }
 
-    /// Whether it had seen the change `id` whose hash is `hash`: by number
-    /// alone when this one isn't chained, or there is no hash to go by.
-    pub fn saw(&self, chains: &Chains, id: ChangeId, hash: Option<ChangeHash>) -> bool {
+    /// Whether it had seen `change`, whose hash is `hash`: by number alone
+    /// when this one isn't chained, or there is no hash to go by.
+    pub fn saw(&self, chains: &Chains, change: &Change, hash: Option<ChangeHash>) -> bool {
+        let id = change.id();
         if !self.deps.includes(id) {
             return false;
         }
         match (&self.heads, hash) {
-            (Some(heads), Some(hash)) => {
+            (Some(heads), Some(hash)) if id.actor != self.by => {
                 let upto = self.deps.get(&id.actor);
-                chains.holds(id.actor, upto, heads.get(&id.actor).copied(), id.seq, hash)
+                let heads = heads.get(&id.actor).map_or(&[][..], Vec::as_slice);
+                chains.holds(upto, heads, change, hash)
             }
             _ => true,
         }
@@ -115,12 +127,32 @@ enum Link {
     To(Option<ChangeHash>),
 }
 
-/// The changes a head leads to.
+/// The changes some heads lead to.
 #[derive(Clone, Default)]
-struct Trace {
-    on: BTreeMap<u64, ChangeHash>,
-    /// Numbers up to this one are from before the chain.
+pub(super) struct Trace {
+    on: BTreeMap<u64, BTreeSet<ChangeHash>>,
+    /// Changes numbered up to this one are from before the chain.
     by_number: u64,
+}
+
+impl Trace {
+    pub(super) fn has(&self, seq: u64, hash: ChangeHash, chained: bool) -> bool {
+        match self.on.get(&seq) {
+            Some(on) => on.contains(&hash),
+            None => seq <= self.by_number && !chained,
+        }
+    }
+}
+
+/// Whether `change` judges changes that never saw it ([`super::Bounds`]), so
+/// that what it had seen must be named in full.
+pub fn judges(change: &Change) -> bool {
+    change.grants()
+        || change.key().is_some()
+        || change
+            .ops
+            .iter()
+            .any(|op| matches!(op, super::Op::CancelInvite { .. }))
 }
 
 /// Every change taken in under each number, applied, refused or one of a
@@ -131,7 +163,11 @@ pub struct Chains {
     claims: BTreeMap<ChangeId, BTreeMap<ChangeHash, Link>>,
     /// Traces already followed, by actor, number and head.
     #[allow(clippy::type_complexity)]
-    traces: RefCell<BTreeMap<(ActorId, u64, Option<ChangeHash>), Trace>>,
+    traces: RefCell<BTreeMap<(ActorId, u64, Vec<ChangeHash>), Trace>>,
+    /// Whether any of them is chained.
+    any: bool,
+    /// How many there are of each actor's.
+    counts: BTreeMap<ActorId, u64>,
 }
 
 impl Chains {
@@ -142,6 +178,8 @@ impl Chains {
         };
         let claims = self.claims.entry(change.id()).or_default();
         if claims.insert(hash, link).is_none() {
+            self.any |= link != Link::Start;
+            *self.counts.entry(change.actor).or_default() += 1;
             self.traces
                 .get_mut()
                 .retain(|(a, upto, _), _| *a != change.actor || *upto < change.seq);
@@ -168,74 +206,83 @@ impl Chains {
             .find_map(|(i, c)| c.get(&hash).map(|l| (i.seq, *l)))
     }
 
-    fn trace(&self, actor: ActorId, upto: u64, head: Option<ChangeHash>) -> Trace {
-        let mut out = Trace::default();
-        let (mut want, mut to) = (head, upto);
+    /// Adds what `head` leads to, at or below the number `upto`, to `out`.
+    pub(super) fn follow(&self, actor: ActorId, upto: u64, head: ChangeHash, out: &mut Trace) {
+        let (mut want, mut to) = (Some(head), upto);
         while let Some(hash) = want {
             let Some((seq, link)) = self.find(actor, 1, to, hash) else {
-                break;
+                return;
             };
-            out.on.insert(seq, hash);
+            if !out.on.entry(seq).or_default().insert(hash) {
+                return;
+            }
             to = seq - 1;
             want = match link {
-                Link::Start => {
-                    out.by_number = to;
+                Link::To(Some(prev)) => Some(prev),
+                Link::Start | Link::To(None) => {
+                    out.by_number = out.by_number.max(to);
                     None
                 }
-                Link::To(prev) => prev,
             };
         }
-        out
     }
 
-    /// Whether `actor`'s change `seq`, whose hash is `hash`, is on the chain
-    /// that ends in `head`, at or below the number `upto`.
-    fn holds(
-        &self,
-        actor: ActorId,
-        upto: u64,
-        head: Option<ChangeHash>,
-        seq: u64,
-        hash: ChangeHash,
-    ) -> bool {
-        if seq > upto {
-            return false;
-        }
+    /// Whether `change`, whose hash is `hash`, is on a chain of its author's
+    /// that ends in one of `heads`, at or below the number `upto`. With no
+    /// head at all, nothing of theirs was signed: the rest goes by number.
+    fn holds(&self, upto: u64, heads: &[ChangeHash], change: &Change, hash: ChangeHash) -> bool {
         let mut traces = self.traces.borrow_mut();
         let t = traces
-            .entry((actor, upto, head))
-            .or_insert_with(|| self.trace(actor, upto, head));
-        seq <= t.by_number || t.on.get(&seq) == Some(&hash)
+            .entry((change.actor, upto, heads.to_vec()))
+            .or_insert_with(|| {
+                let mut t = Trace::default();
+                if heads.is_empty() {
+                    t.by_number = upto;
+                }
+                for h in heads {
+                    self.follow(change.actor, upto, *h, &mut t);
+                }
+                t
+            });
+        change.seq <= upto && t.has(change.seq, hash, change.chain.is_some())
     }
 
-    /// Whether `change`, which is chained, follows its author's last change
-    /// in effect before it (`last`: its number and hash, and whether it is
-    /// chained itself). Between the two there may be refused changes, which
-    /// the chain goes through or skips.
-    pub(super) fn follows(&self, change: &Change, last: Option<(u64, ChangeHash, bool)>) -> bool {
-        let Some(chain) = &change.chain else {
-            return false;
-        };
-        let floor = last.map_or(1, |(s, _, _)| s);
-        let (mut want, mut to) = (chain.prev, change.seq.saturating_sub(1));
-        loop {
-            let Some(hash) = want else {
-                return last.is_none();
-            };
-            let Some((seq, link)) = self.find(change.actor, floor, to, hash) else {
-                return false;
-            };
-            if let Some((s, h, _)) = last.filter(|(s, _, _)| *s == seq) {
-                return s == seq && h == hash;
-            }
-            match link {
-                // A refused change from before the chain.
-                Link::Start => return last.is_none_or(|(_, _, chained)| !chained),
-                Link::To(prev) => {
-                    want = prev;
-                    to = seq - 1;
-                }
-            }
-        }
+    /// Whether a change by `actor` numbered below `seq` has hash `hash`.
+    pub(super) fn knows(&self, actor: ActorId, seq: u64, hash: ChangeHash) -> bool {
+        self.find(actor, 1, seq.saturating_sub(1), hash).is_some()
+    }
+
+    /// Whether `actor`'s change `seq` with hash `hash` is chained.
+    pub(super) fn chained(&self, actor: ActorId, seq: u64, hash: ChangeHash) -> bool {
+        let id = ChangeId { actor, seq };
+        let link = self.claims.get(&id).and_then(|c| c.get(&hash));
+        link.is_some_and(|l| *l != Link::Start)
+    }
+
+    /// Whether any change taken in is chained.
+    pub(super) fn any(&self) -> bool {
+        self.any
+    }
+
+    /// How many changes of `actor`'s were taken in.
+    pub(super) fn count(&self, actor: ActorId) -> u64 {
+        self.counts.get(&actor).copied().unwrap_or(0)
+    }
+
+    /// The numbers of `actor`'s up to `upto`, highest first.
+    pub(super) fn numbers(&self, actor: ActorId, upto: u64) -> impl Iterator<Item = u64> + '_ {
+        let id = |seq| ChangeId { actor, seq };
+        self.claims
+            .range(id(0)..=id(upto))
+            .rev()
+            .map(|(i, _)| i.seq)
+    }
+
+    /// Whether `actor`'s number `seq` was taken by a chained change and by no
+    /// other.
+    pub(super) fn surely_chained(&self, actor: ActorId, seq: u64) -> bool {
+        self.claims
+            .get(&ChangeId { actor, seq })
+            .is_some_and(|c| c.len() == 1 && c.values().all(|l| *l != Link::Start))
     }
 }

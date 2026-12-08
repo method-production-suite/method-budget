@@ -2176,7 +2176,7 @@ role); a used one says who joined.
 the message it came in), checks it, then asks for this person's name and color (as Share
 does) and to choose the budget's `.mthd` in their copy of the shared folder, in the
 system's own file dialog. The app checks the budget's id against the link ("This link is for
-a different shared budget..."), remembers the owner's key the link names, opens and joins it as this computer, puts this computer's
+a different shared budget..."), goes by the owner's key the link names, opens and joins it as this computer, puts this computer's
 key in, records the claim and writes it to the folder at once, then says the role it gave
 ("You joined: Edits 2400 Grip."). Every computer checks the claim: the link's secret (a
 signature only the link's holder can make, naming this computer, so a claim seen in the
@@ -2188,7 +2188,9 @@ minute, then try again."), which leaves the budget open read only with **Try Aga
 **The owner the link names** (decision 105). The link carries the owner's key as the inviter's
 computer remembers it. If the key in the budget is another one, or this computer already
 remembers another, the app doesn't join: "This budget's owner isn't the one the link names. Ask
-whoever sent it." An owner who really moved to a new computer is accepted with **Trust the New
+whoever sent it." The link's key is kept on this computer only once the owner turns out to sign
+with it, so a wrong link leaves the right one working, and a link never replaces a key already
+kept. An owner who really moved to a new computer is accepted with **Trust the New
 Key…** in the budget that was opened, after which the link works; a new link names the new key.
 A link made by 0.10.0 or older names no key and joins as before, and those versions read a new
 link and join without the check.
@@ -2239,7 +2241,7 @@ Google Drive, LucidLink) the design calls for.
 | `share_create_invite` | `role` (as `share_set_role`), `scope` (category numbers, for `department`), `days` (1, 7 or 30) | `{link, role_text, expires}`: the invite recorded as one change, and its link, shown once; refused unless this person may give that role to someone new |
 | `share_cancel_invite` | `invite` (32 hex characters) | The status, with the cancel recorded as one change; refused for a used invite and unless this person made it or may give its role |
 | `share_join_check` | `link` | `{file, name, color, colors}`: the file the link names and this person's name and color; refused in words for text that isn't a whole invite link |
-| `share_join_from_link` | `link`, `me` (`{name, color}`); shows Rust's file dialog unless the link's budget is open already | `null` when cancelled; otherwise `{view, role_text, error}`: the budget opened and joined in front, and the role the invite gave or why it wasn't taken up; refused before opening for a file without a change log beside it, another budget's, or one whose owner's key this computer remembers as another than the link's |
+| `share_join_from_link` | `link`, `me` (`{name, color}`); shows Rust's file dialog unless the link's budget is open already | `null` when cancelled; otherwise `{view, role_text, error}`: the budget opened and joined in front, and the role the invite gave or why it wasn't taken up; refused before opening for a file without a change log beside it or another budget's |
 
 Rust sends `share-status` (`{doc, status}`) whenever the status changes and
 `share-changed` (`{doc, rev, remote: [{actor, name, color, label, time, places}]}`)

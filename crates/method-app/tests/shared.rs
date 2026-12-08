@@ -1002,7 +1002,7 @@ fn plant_key(s: &Session, who: ActorId) {
         sig: None,
     };
     if sh.log().changes().any(|c| c.chain.is_some()) {
-        c.chain = sh.log().chain_for(c.actor, c.seq, &c.deps);
+        c.chain = sh.log().chain_for(&c, theirs.public());
     }
     c.sig = Some(theirs.sign(&c));
     method_format::log::LogDir::at(sh.folder())
@@ -1467,7 +1467,7 @@ fn a_requests_code_comes_from_the_key() {
         chain: None,
         sig: None,
     };
-    planted.chain = log.chain_for(stranger, 1, &planted.deps);
+    planted.chain = log.chain_for(&planted, theirs.public());
     planted.sig = Some(theirs.sign(&planted));
     dir.write_segment(&[planted]).unwrap();
     tick_at(&mut alex, 120);
@@ -1977,21 +1977,22 @@ fn invited() -> (
 }
 
 /// Riley's computer opening the budget for `link`, as File > Join from Link…
-/// does: the link's key remembered before the folder is read.
+/// does.
 fn riley_joining(path: &std::path::Path, link: &method_app::invite_link::InviteLink) -> Session {
-    use method_format::log;
-    let keys = path.parent().unwrap().join("keys-riley");
-    let info = log::LogDir::for_budget(path).info().unwrap();
-    if let Some(k) = link.owner {
-        log::expect_owner_key(&keys, path, &info, RILEY, k, "2026-12-08T00:00:00Z").unwrap();
-    }
     let mut s = Session::open(path).unwrap();
-    s.join_shared(RILEY, person("Riley", "green")).unwrap();
+    s.join_shared_from_link(RILEY, person("Riley", "green"), link.owner)
+        .unwrap();
     let sh = s.shared_mut().unwrap();
-    sh.set_owner_keys_dir(Some(keys));
-    sh.reopen().unwrap();
+    sh.set_owner_keys_dir(Some(path.parent().unwrap().join("keys-riley")));
     sh.use_key(key(6)).unwrap();
     s
+}
+
+/// The owner's key Riley's computer has kept.
+fn kept_by_riley(path: &std::path::Path) -> Option<method_core::log::PublicKey> {
+    use method_format::log;
+    let info = log::LogDir::for_budget(path).info().unwrap();
+    log::remembered_owner_key(&path.parent().unwrap().join("keys-riley"), &info)
 }
 
 #[test]
@@ -2000,8 +2001,10 @@ fn a_link_naming_the_owners_key_joins_and_remembers_it() {
     let mut riley = riley_joining(&path, &link);
     let sh = riley.shared_mut().unwrap();
     assert_eq!(sh.log().owner_key_pin(), link.owner);
+    assert_eq!(kept_by_riley(&path), None, "not before it is checked");
     sh.join_invite(&link).unwrap();
     assert_eq!(sh.role().key(), "editor");
+    assert_eq!(kept_by_riley(&path), link.owner);
     tick_at(&mut alex, 30);
     let st = alex.shared().unwrap().status(Instant::now());
     assert_eq!(st.invites[0].state, "used");
@@ -2022,21 +2025,87 @@ fn a_link_naming_another_key_is_refused_and_nothing_is_written() {
     // Again, with the budget open already.
     assert_eq!(sh.join_invite(&link).unwrap_err(), NOT_THE_OWNER);
 
-    // A computer that remembers the owner's key already keeps it.
-    use method_format::log;
-    let keys = path.parent().unwrap().join("keys-jordan");
-    let info = log::LogDir::for_budget(&path).info().unwrap();
+    // Nothing of it is kept, however long the budget stays open.
+    for n in 1..4 {
+        tick_at(&mut riley, n * 30);
+    }
+    assert_eq!(kept_by_riley(&path), None);
+}
+
+/// A bad link, then the right one: in the same window, after opening the
+/// budget again, and after opening it without a link.
+#[test]
+fn a_bad_link_leaves_the_right_one_working() {
+    for again in 0..3 {
+        let (path, _alex, _jordan, link) = invited();
+        let mut bad = link.clone();
+        bad.owner = Some(key(9).public());
+        let mut riley = riley_joining(&path, &bad);
+        let sh = riley.shared_mut().unwrap();
+        assert_eq!(sh.join_invite(&bad).unwrap_err(), NOT_THE_OWNER);
+        let mut riley = match again {
+            0 => riley,
+            1 => riley_joining(&path, &link),
+            _ => {
+                let mut s = newcomer(&path, RILEY, "Riley", 6);
+                let keys = path.parent().unwrap().join("keys-riley");
+                s.shared_mut().unwrap().set_owner_keys_dir(Some(keys));
+                s
+            }
+        };
+        let sh = riley.shared_mut().unwrap();
+        sh.join_invite(&link).unwrap();
+        assert_eq!(sh.role().key(), "editor");
+        assert!(sh.owner_key_warning().is_none());
+        assert_eq!(kept_by_riley(&path), link.owner);
+        // A bad link from here on changes nothing.
+        assert_eq!(sh.join_invite(&bad).unwrap_err(), NOT_THE_OWNER);
+        assert!(sh.owner_key_warning().is_none());
+        assert_eq!(kept_by_riley(&path), link.owner);
+    }
+    // One without a key, after a bad one, joins as before.
+    let (path, _alex, _jordan, link) = invited();
+    let mut bad = link.clone();
+    bad.owner = Some(key(9).public());
+    let mut riley = riley_joining(&path, &bad);
+    let sh = riley.shared_mut().unwrap();
+    assert!(sh.join_invite(&bad).is_err());
+    let old = method_app::invite_link::InviteLink {
+        owner: None,
+        ..link
+    };
+    sh.join_invite(&old).unwrap();
+}
+
+/// A key this computer has kept is never replaced by a link's.
+#[test]
+fn a_link_never_replaces_a_key_already_kept() {
+    let (path, _alex, _jordan, link) = invited();
+    let keys = path.parent().unwrap().join("keys-riley");
+    let info = method_format::log::LogDir::for_budget(&path)
+        .info()
+        .unwrap();
     let at = "2026-12-08T00:00:00Z";
-    let e = log::expect_owner_key(&keys, &path, &info, MORGAN, key(9).public(), at);
-    assert_eq!(e.unwrap_err().0, NOT_THE_OWNER);
-    assert_eq!(
-        log::remembered_owner_key(&keys, &info),
-        Some(key(1).public())
-    );
-    // The owner's own computer remembers nothing from a link.
-    let own = path.parent().unwrap().join("keys-owner");
-    log::expect_owner_key(&own, &path, &info, ALEX, key(9).public(), at).unwrap();
-    assert_eq!(log::remembered_owner_key(&own, &info), None);
+    let other = key(9).public();
+    method_format::log::keep_owner_key(&keys, &path, &info, other, at).unwrap();
+    let mut riley = newcomer(&path, RILEY, "Riley", 6);
+    let sh = riley.shared_mut().unwrap();
+    sh.set_owner_keys_dir(Some(keys.clone()));
+    sh.reopen().unwrap();
+    assert_eq!(sh.join_invite(&link).unwrap_err(), NOT_THE_OWNER);
+    assert_eq!(kept_by_riley(&path), Some(other));
+    method_format::log::keep_owner_key(&keys, &path, &info, key(1).public(), at).unwrap();
+    assert_eq!(kept_by_riley(&path), Some(other));
+}
+
+/// The owner's own computer goes by its own key, whatever a link says.
+#[test]
+fn a_link_says_nothing_on_the_owners_own_computer() {
+    let (_path, mut alex, _jordan, mut link) = invited();
+    link.owner = Some(key(9).public());
+    let sh = alex.shared_mut().unwrap();
+    assert!(sh.join_invite(&link).is_err());
+    assert_eq!(sh.log().owner_key_pin(), Some(key(1).public()));
 }
 
 #[test]

@@ -885,7 +885,7 @@ fn a_key_in_a_persons_name_that_isnt_theirs_stops_their_programs() {
         chain: None,
         sig: None,
     };
-    taken.chain = alex.log.chain_for(taken.actor, taken.seq, &taken.deps);
+    taken.chain = alex.log.chain_for(&taken, theirs.public());
     taken.sig = Some(theirs.sign(&taken));
     alex.dir.write_segment(&[taken]).unwrap();
 
@@ -1470,7 +1470,9 @@ fn opening_an_older_shared_budget_leaves_its_format_and_editing_it_raises_it() {
     assert_eq!(v["prev"].as_str().unwrap().len(), 64);
     let heads = v["heads"].as_object().unwrap();
     let deps = v["deps"].as_object().unwrap();
-    assert!(heads.keys().eq(deps.keys()), "{v}");
+    // Everyone else it had seen, its own being `prev`.
+    let others = deps.keys().filter(|a| v["actor"] != a.as_str());
+    assert!(heads.keys().eq(others), "{v}");
     // Every other file is as it was.
     let after = folder_files(&alex.dir);
     for (p, bytes) in before {

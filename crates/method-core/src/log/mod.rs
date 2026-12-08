@@ -36,6 +36,7 @@ pub mod sign;
 pub mod state;
 pub mod undo;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -226,6 +227,9 @@ pub struct Log {
     hashes: BTreeMap<ChangeId, ChangeHash>,
     /// Each actor's first chained change applied.
     chained: BTreeMap<ActorId, u64>,
+    /// What [`Log::last_signed`] found last for each actor, and as of when.
+    #[allow(clippy::type_complexity)]
+    signed: RefCell<BTreeMap<ActorId, ((ActorId, u64, u64, u64), Option<ChangeHash>)>>,
     /// While everything is folded again: every change is in `chains` already.
     folding: bool,
     /// Never chains this actor's changes ([`Log::write_unchained`]).
@@ -270,6 +274,7 @@ impl Log {
             chains: Chains::default(),
             hashes: BTreeMap::new(),
             chained: BTreeMap::new(),
+            signed: RefCell::default(),
             folding: false,
             unchained: false,
         }
@@ -542,41 +547,123 @@ impl Log {
         }
         if self.state.key_of(self.actor).is_some() || change.key().is_some() {
             change.sig = None;
-            if !self.unchained && (starts || !self.chained.is_empty()) {
-                change.chain = self.chain_now();
+            if !self.unchained && (starts || self.chains.any()) {
+                change.chain = self.chain_for(&change, signer.public());
             }
             change.sig = Some(signer.sign(&change));
         }
         change
     }
 
-    /// What this actor's next change names by hash.
-    fn chain_now(&self) -> Option<Chain> {
-        self.chain_for(self.actor, self.own_seq() + 1, &self.frontier)
-    }
-
-    /// What a change `seq` by `actor` that had seen `deps` names by hash, as
-    /// this log took things in: the last change in effect of everyone in
-    /// `deps`. None without anything to hash with.
-    pub fn chain_for(&self, actor: ActorId, seq: u64, deps: &Frontier) -> Option<Chain> {
+    /// What `change`, signed with `key`, names by hash, as this log took
+    /// things in: the last change its author signed before it, and the last
+    /// each actor in its `deps` signed, or every end of their chain in a
+    /// change that judges others. None without anything to hash with.
+    #[doc(hidden)]
+    pub fn chain_for(&self, change: &Change, key: PublicKey) -> Option<Chain> {
         self.verifier.as_ref()?;
-        let heads: BTreeMap<ActorId, ChangeHash> = deps
+        let full = chain::judges(change);
+        let before = change.seq.saturating_sub(1);
+        let prev = self.last_signed(change.actor, before, Some(key));
+        let heads: BTreeMap<ActorId, Vec<ChangeHash>> = change
+            .deps
             .0
             .iter()
-            .filter_map(|(a, s)| Some((*a, self.last_applied(*a, *s)?.1)))
+            .filter(|(a, s)| **a != change.actor && **s > 0)
+            .map(|(a, s)| {
+                let ends = if full {
+                    self.ends(*a, *s)
+                } else {
+                    self.last_signed(*a, *s, None).into_iter().collect()
+                };
+                (*a, ends)
+            })
+            .filter(|(_, ends)| !ends.is_empty())
             .collect();
-        let prev = self
-            .last_applied(actor, seq.saturating_sub(1))
-            .map(|(_, h, _)| h);
-        (!heads.is_empty()).then_some(Chain { prev, heads })
+        // One that names nothing is the budget's first signed change.
+        (prev.is_some() || !heads.is_empty()).then_some(Chain { prev, heads })
     }
 
-    /// `actor`'s last change applied, numbered `upto` at most: its number,
-    /// its hash, and whether it is chained.
-    fn last_applied(&self, actor: ActorId, upto: u64) -> Option<(u64, ChangeHash, bool)> {
-        let id = |seq| ChangeId { actor, seq };
-        let (id, c) = self.changes.range(id(0)..=id(upto)).next_back()?;
-        Some((id.seq, *self.hashes.get(id)?, c.chain.is_some()))
+    /// The key `actor`'s changes are signed with: the one published in their
+    /// name, or while that change is out, the one it published.
+    fn key_signing(&self, actor: ActorId) -> Option<PublicKey> {
+        if let Some((key, _)) = self.state.key_of(actor) {
+            return Some(key);
+        }
+        let verifier = self.verifier.as_ref()?;
+        let mut keys: Vec<(u64, PublicKey)> = self
+            .rejected
+            .iter()
+            .chain(&self.forks)
+            .filter(|(c, _)| c.actor == actor)
+            .filter_map(|(c, _)| Some((c, c.key()?)))
+            .filter(|(c, k)| verifier.verify(k, c))
+            .map(|(c, k)| (c.seq, k))
+            .collect();
+        keys.sort();
+        let (seq, key) = *keys.first()?;
+        keys.iter()
+            .all(|(s, k)| *s != seq || *k == key)
+            .then_some(key)
+    }
+
+    /// The change `actor` signed with `key` under number `seq`: the one in
+    /// effect, or else the first taken in.
+    fn signed_at(&self, actor: ActorId, seq: u64, key: PublicKey) -> Option<ChangeHash> {
+        let id = ChangeId { actor, seq };
+        if let Some(c) = self.changes.get(&id) {
+            return c.sig.and_then(|_| self.hashes.get(&id).copied());
+        }
+        let verifier = self.verifier.as_ref()?;
+        self.rejected
+            .iter()
+            .chain(&self.forks)
+            .map(|(c, _)| c)
+            .find(|c| c.id() == id && c.sig.is_some() && verifier.verify(&key, c))
+            .map(|c| verifier.hash(c))
+    }
+
+    /// The last change `actor` signed, numbered `upto` at most, with `key`
+    /// (none: the key they sign with). In effect or not: that can turn, and
+    /// what a change names must not turn with it.
+    fn last_signed(&self, actor: ActorId, upto: u64, key: Option<PublicKey>) -> Option<ChangeHash> {
+        // The usual case, at no cost: the number's change is in effect.
+        let id = ChangeId { actor, seq: upto };
+        if self.changes.get(&id).is_some_and(|c| c.sig.is_some()) {
+            return self.hashes.get(&id).copied();
+        }
+        let at = (actor, upto, self.chains.count(actor), self.folds);
+        let cached = self.signed.borrow().get(&actor).copied();
+        if let Some((_, hash)) = cached.filter(|(a, _)| *a == at) {
+            return hash;
+        }
+        let hash = key.or_else(|| self.key_signing(actor)).and_then(|key| {
+            self.chains
+                .numbers(actor, upto)
+                .find_map(|seq| self.signed_at(actor, seq, key))
+        });
+        self.signed.borrow_mut().insert(actor, (at, hash));
+        hash
+    }
+
+    /// The ends of `actor`'s chain, numbered `upto` at most: changes they
+    /// signed, one a number, that lead to every chained one of theirs here.
+    fn ends(&self, actor: ActorId, upto: u64) -> Vec<ChangeHash> {
+        let Some(key) = self.key_signing(actor) else {
+            return Vec::new();
+        };
+        let mut covered = chain::Trace::default();
+        let mut out = Vec::new();
+        for seq in self.chains.numbers(actor, upto) {
+            let Some(hash) = self.signed_at(actor, seq, key) else {
+                continue;
+            };
+            if !covered.has(seq, hash, self.chains.chained(actor, seq, hash)) {
+                self.chains.follow(actor, upto, hash, &mut covered);
+                out.push(hash);
+            }
+        }
+        out
     }
 
     /// `change`'s hash, with the change counted among those taken in.
@@ -597,12 +684,14 @@ impl Log {
             return Err(chain::why::DISPLACED);
         }
         let Some(c) = &change.chain else {
-            // Whoever has seen a chained change, or made one, reads this
-            // format, so they chain theirs.
-            let seen = self
-                .chained
-                .iter()
-                .any(|(a, s)| change.deps.get(a) >= *s || (*a == change.actor && change.seq > *s));
+            // Whoever has made a chained change, or seen one, reads this
+            // format, so they chain theirs. What they saw counts where that
+            // number was only ever taken by a chained change: they may have
+            // seen the other one.
+            let seen = self.chained.iter().any(|(a, s)| {
+                (*a == change.actor && change.seq > *s)
+                    || (*s..=change.deps.get(a)).any(|s| self.chains.surely_chained(*a, s))
+            });
             return if seen {
                 Err(chain::why::MISSING)
             } else {
@@ -612,15 +701,24 @@ impl Log {
         if change.sig.is_none() {
             return Err(chain::why::UNSIGNED);
         }
-        let own = change.deps.get(&change.actor);
-        if c.heads.keys().any(|a| change.deps.get(a) == 0)
-            || (own != 0 && c.heads.get(&change.actor) != c.prev.as_ref())
+        if c.heads
+            .iter()
+            .any(|(a, h)| h.is_empty() || *a == change.actor || change.deps.get(a) == 0)
         {
             return Err(chain::why::MALFORMED);
         }
-        let last = self.last_applied(change.actor, change.seq.saturating_sub(1));
-        if !self.chains.follows(change, last) {
-            return Err(chain::why::PREV);
+        // It follows a change that isn't here, and its author signed another
+        // with the number before it: a fork, until the one it names arrives.
+        if let Some(prev) = c.prev {
+            let id = ChangeId {
+                actor: change.actor,
+                seq: change.seq.saturating_sub(1),
+            };
+            if self.changes.get(&id).is_some_and(|c| c.sig.is_some())
+                && !self.chains.knows(change.actor, change.seq, prev)
+            {
+                return Err(chain::why::PREV);
+            }
         }
         Ok(())
     }
@@ -788,7 +886,10 @@ impl Log {
         let actor = change.actor;
         let published = change.key();
         let had = self.state.key_of(actor);
-        if published.is_some() && had.is_some() {
+        // The same key again, chained, is no second key: whoever wrote it had
+        // the first out, for a removal since undone, say (entry 104).
+        let again = change.chain.is_some() && published == had.map(|(k, _)| k);
+        if published.is_some() && had.is_some() && !again {
             return Err(sign::why::TWO_KEYS);
         }
         // A key in the owner's name other than the one this computer
