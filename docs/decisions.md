@@ -4464,7 +4464,7 @@ log", has the file rules; this records the choices.
   key; Remove… under each person the viewer may set the role of, with a question in place
   ("Remove Jordan Lee? From now on Jordan Lee reads only, and any change of theirs that
   hasn't reached you yet is left out on every computer. You can give them a role again
-  later."), then `share_remove_person`; a removed person shows "Removed: reads only, and
+  later. To keep Jordan Lee out for good, stop sharing the folder with them too."), then `share_remove_person`; a removed person shows "Removed: reads only, and
   later changes are left out", and their own app refuses edits with "You were removed from
   this shared budget...". The status panel's list of changes left out gives the new reasons
   in sentences; the Activity tab marks signed changes ("2:14 PM · signed"). `method-budget
