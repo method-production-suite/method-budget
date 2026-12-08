@@ -4,8 +4,8 @@
 //!
 //! - **A row finds its line by Row ID**, never by account or description.
 //!   The Line Check (`method_format::export::linecheck`) says whether that
-//!   line is still as it was exported. Only then does a change start ticked.
-//! - **Nothing changes unseen.** [`review`] lists every difference with the
+//!   line is still as it was exported; if not, its changes carry a warning.
+//! - **Nothing changes unseen.** Nothing starts ticked. [`review`] lists every difference with the
 //!   budget's value and the sheet's. [`apply`] makes the ones picked, each
 //!   named with both values: if either has changed since, none are made.
 //! - **Nothing is dropped unsaid.** A row that matches no line, a Row ID on
@@ -64,20 +64,17 @@ const ERRORS: [&str; 10] = [
     "#ERROR!",
 ];
 
-/// Why a change starts unticked.
+/// What to check before ticking a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
     /// The line isn't as it was exported.
     ChangedHere,
-    /// The sheet doesn't say how the line was exported (a CSV, an older
-    /// export).
-    Unchecked,
-    /// A number in place of a formula.
+    /// The cell holds a formula.
     ReplacesFormula,
     /// The cell is blank.
     Emptied,
-    /// The row's account, kind or line number isn't its line's.
+    /// The row's account or kind isn't its line's.
     OtherLine,
 }
 
@@ -96,8 +93,6 @@ pub struct Change {
     pub field: &'static str,
     pub before: String,
     pub after: String,
-    /// Starts ticked.
-    pub ticked: bool,
     pub why: Vec<Why>,
     /// Why it can't be ticked at all.
     pub problem: Option<String>,
@@ -151,10 +146,8 @@ pub struct Review {
     pub rows: usize,
     /// Most of them aren't this budget's lines.
     pub foreign: bool,
-    /// The sheet looks sorted without its Row IDs: nothing is ticked.
-    pub sorted: bool,
-    /// So many lines change that nothing is ticked: how many.
-    pub many: Option<usize>,
+    /// Some rows' account or kind isn't their line's.
+    pub misplaced: bool,
     /// The sheet read for lines, and others that would have done.
     pub sheet: String,
     pub other_sheets: Vec<String>,
@@ -335,8 +328,7 @@ struct Planner<'a> {
     r: &'a Report,
     book: &'a Book,
     foreign: bool,
-    sorted: bool,
-    many: Option<usize>,
+    misplaced: bool,
     sheet: String,
     other_sheets: Vec<String>,
     globals_sheet: Option<String>,
@@ -353,15 +345,6 @@ impl Planner<'_> {
     fn value_of(&self, text: &str) -> Option<Dec> {
         let e = Expr::parse(text).ok()?;
         e.eval(&|n| self.r.globals.get(n).copied()).ok()
-    }
-
-    /// Whether `text` uses a global.
-    fn uses_globals(text: &str) -> bool {
-        let mut vars = BTreeSet::new();
-        if let Ok(e) = Expr::parse(text) {
-            e.vars(&mut vars);
-        }
-        !vars.is_empty()
     }
 
     /// What the sheet's formula and value cells (`None`: no such column) put
@@ -406,12 +389,9 @@ impl Planner<'_> {
             Ok(Some(d)) => Some(Ok(Some(d))),
             Err(text) => Some(Err(text)),
         });
-        // A number, or a sum of numbers, in place of a formula.
-        let replaces = |mut n: New| {
-            let formula = !now.is_empty() && now.parse::<Dec>().is_err();
-            let number = n.after.parse::<Dec>().is_ok()
-                || Self::uses_globals(now) && !Self::uses_globals(&n.after);
-            if formula && number && n.why.is_none() {
+        // A cell that holds a formula, whatever replaces it.
+        let over = |mut n: New| {
+            if is_formula(now) && n.why.is_none() {
                 n.why = Some(Why::ReplacesFormula);
             }
             n
@@ -435,20 +415,20 @@ impl Planner<'_> {
                 New::bad(f, why)
             }
         };
-        Some(match (formula, number) {
+        Some(over(match (formula, number) {
             (None, None) => return None,
-            (Some(f), None) => replaces(checked(f)),
+            (Some(f), None) => checked(f),
             (None, Some(Err(text))) => {
                 let why = msg("engine.update.not_number", &[("value", &text)]);
                 New::bad(text, why)
             }
             (None, Some(Ok(None))) => New::of(""),
-            (None, Some(Ok(Some(d)))) => replaces(New::of(d.to_string())),
+            (None, Some(Ok(Some(d)))) => New::of(d.to_string()),
             (Some(f), Some(Ok(None))) if f.is_empty() => New::of(""),
             (Some(f), Some(Ok(Some(d))))
                 if self.value_of(&f).is_some_and(|x| same_number(x, d)) =>
             {
-                replaces(checked(f))
+                checked(f)
             }
             (Some(f), Some(n)) => {
                 let n = match n {
@@ -457,7 +437,7 @@ impl Planner<'_> {
                 };
                 New::bad(format!("{f} / {n}"), word("engine.update.disagree"))
             }
-        })
+        }))
     }
 
     /// What the sheet's `text` puts in a cell that holds `now`.
@@ -529,14 +509,10 @@ impl Planner<'_> {
         });
     }
 
-    /// Whether the line is as exported: `Err` says why a change starts
-    /// unticked.
-    fn check(&self, cols: &Columns, t: &Table, r: usize, code: &str) -> Result<(), Why> {
-        match cols.cell(t, r, linecheck::LINE_CHECK) {
-            Some(v) if v.text().trim() == code => Ok(()),
-            Some(v) if !v.is_empty() => Err(Why::ChangedHere),
-            _ => Err(Why::Unchecked),
-        }
+    /// Whether the line is as exported; `None` when the sheet doesn't say (a
+    /// CSV, an older export).
+    fn unchanged(&self, cols: &Columns, t: &Table, r: usize, code: &str) -> Option<bool> {
+        Some(cols.cell(t, r, linecheck::LINE_CHECK)?.text().trim() == code)
     }
 
     fn change(&mut self, mut c: Change, new: New, doubts: &[Why]) {
@@ -555,7 +531,6 @@ impl Planner<'_> {
             }
             .err();
         }
-        c.ticked = c.problem.is_none() && c.why.is_empty();
         self.changes.push(c);
     }
 
@@ -608,7 +583,7 @@ impl Planner<'_> {
                 line(r).is_some_and(|i| {
                     let (account, d) = here[i];
                     let what = squash(&d.description);
-                    self.check(cols, t, r, &codes[i]).is_ok()
+                    self.unchanged(cols, t, r, &codes[i]) == Some(true)
                         || !what.is_empty()
                             && what == says(r, "Description")
                             && (account == says(r, "Account") || !is_account(r))
@@ -639,85 +614,32 @@ impl Planner<'_> {
             titles.zip(&now.rows[i]).collect()
         };
 
-        // Is each row its line's? Sorted with the Row ID column left out (and
-        // the Line Check with it), a sheet gives every line another's cells.
-        let number = |r: usize| -> Option<u64> { merge::row_id(cols.cell(t, r, "Line")?) };
-        let place = |i: usize| match cells(i)["Line"] {
-            Cell::Int(n) => *n,
-            _ => 0,
-        };
-        let mut accounts: BTreeMap<&str, Vec<(u64, u64)>> = BTreeMap::new();
-        for (r, found, _) in &matched {
-            if let (Ok(i), Some(n)) = (found, number(*r)) {
-                accounts.entry(here[*i].0).or_default().push((place(*i), n));
-            }
-        }
-        accounts.values_mut().for_each(|at| at.sort_unstable());
-        // Accounts whose lines were only pushed along, by lines added or
-        // deleted here since: their numbers differ, in the same order.
-        let pushed: BTreeSet<&str> = accounts
-            .iter()
-            .filter(|(account, at)| {
-                let lines = here.iter().filter(|(a, _)| a == *account).count();
-                let gone = matched.iter().any(|(r, found, _)| {
-                    *found == Err(Skip::Unknown) && says(*r, "Account") == **account
-                });
-                (lines != at.len() || gone) && at.windows(2).all(|w| w[0].1 < w[1].1)
-            })
-            .map(|(account, _)| *account)
-            .collect();
-        let is_other = |r: usize, i: usize| {
-            let differs = |title: &str| {
-                let old = csv::raw_text(cells(i)[title]);
-                cols.cell(t, r, title)
-                    .is_some_and(|v| !self.same(t, v, &old))
-            };
-            differs("Account")
-                || differs("Kind")
-                || number(r).is_some_and(|n| n != place(i)) && !pushed.contains(here[i].0)
-        };
+        // Is each row its line's? Sorted with the Row ID column left out, a
+        // sheet gives every line another's cells.
         let other: BTreeSet<usize> = matched
             .iter()
-            .filter(|(r, found, _)| found.is_ok_and(|i| is_other(*r, i)))
+            .filter(|(r, found, _)| {
+                found.is_ok_and(|i| {
+                    ["Account", "Kind"].iter().any(|title| {
+                        let old = csv::raw_text(cells(i)[title]);
+                        cols.cell(t, *r, title)
+                            .is_some_and(|v| !self.same(t, v, &old))
+                    })
+                })
+            })
             .map(|(r, ..)| *r)
             .collect();
-        // Descriptions that are other lines': of those, the ones that aren't
-        // copies have moved.
-        let mut on_lines: HashMap<String, usize> = HashMap::new();
-        for (_, d) in &here {
-            *on_lines.entry(squash(&d.description)).or_default() += 1;
-        }
-        let mut on_rows: HashMap<&str, usize> = HashMap::new();
-        for (_, _, what) in &matched {
-            *on_rows.entry(what).or_default() += 1;
-        }
-        let (mut others, mut moved, mut misplaced) = (0, 0, 0);
-        for (r, found, what) in &matched {
-            let Ok(i) = *found else { continue };
-            // A line renamed or moved here since says nothing.
-            if self.check(cols, t, *r, &codes[i]) == Err(Why::ChangedHere) {
-                continue;
-            }
-            misplaced += usize::from(other.contains(r) && is_account(*r));
-            if !what.is_empty() && *what != squash(&here[i].1.description) {
-                if let Some(n) = on_lines.get(what) {
-                    others += 1;
-                    moved += usize::from(on_rows[what.as_str()] <= *n);
-                }
-            }
-        }
-        self.sorted = misplaced >= 3 || others >= 3 || moved >= 2;
+        self.misplaced = !other.is_empty();
 
         for (r, found, what) in matched {
             match found {
                 Err(s) => self.skip(t, r, &what, s),
                 Ok(i) => {
                     let (account, d) = here[i];
-                    let mut doubts: Vec<Why> = self
-                        .check(cols, t, r, &codes[i])
-                        .err()
-                        .into_iter()
-                        .collect();
+                    let mut doubts = Vec::new();
+                    if self.unchanged(cols, t, r, &codes[i]) == Some(false) {
+                        doubts.push(Why::ChangedHere);
+                    }
                     if other.contains(&r) {
                         doubts.push(Why::OtherLine);
                     }
@@ -771,68 +693,6 @@ impl Planner<'_> {
         }
     }
 
-    /// Whether the cells that change in one column are the ones that were
-    /// there, in another order: sorted on its own.
-    fn reordered(&self) -> bool {
-        const NUMBERS: [&str; 5] = ["amount", "x", "rate", "x4", "global"];
-        let mut by_field: BTreeMap<&str, (Vec<String>, Vec<String>)> = BTreeMap::new();
-        for c in &self.changes {
-            if c.problem.is_some() || c.why.contains(&Why::ChangedHere) {
-                continue;
-            }
-            let number = NUMBERS.contains(&c.field);
-            let key = |s: &str| match self.value_of(s) {
-                Some(d) if number => d.to_string(),
-                _ => squash(s),
-            };
-            let (was, will) = by_field.entry(c.field).or_default();
-            was.push(key(&c.before));
-            will.push(key(&c.after));
-        }
-        by_field.iter().any(|(field, (was, will))| {
-            // Other edits beside a sort: figures give it away, names repeat.
-            let mostly = NUMBERS.contains(field) || *field == "description";
-            let n = was.len();
-            let mut left = was.clone();
-            let kept = will
-                .iter()
-                .filter(|w| match left.iter().position(|x| x == *w) {
-                    Some(at) => {
-                        left.swap_remove(at);
-                        true
-                    }
-                    None => false,
-                })
-                .count();
-            n >= 2 && kept == n || mostly && n >= 4 && kept * 4 >= n * 3
-        })
-    }
-
-    /// Unticks everything when the sheet as a whole is in doubt.
-    fn settle(&mut self) {
-        self.sorted |= self.reordered();
-        let lines: BTreeSet<RowId> = self
-            .changes
-            .iter()
-            .filter(|c| c.ticked)
-            .filter_map(|c| match c.target {
-                Target::Line(id, _) => Some(id),
-                Target::Global(_) => None,
-            })
-            .collect();
-        // Most lines of a sheet rarely change: more often something happened
-        // to a whole column. Tick All is there for when they do.
-        let n = lines.len();
-        if n >= 10 && n * 4 > self.rows || n >= 3 && n * 2 > self.rows {
-            self.many = Some(n);
-        }
-        if self.foreign || self.sorted || self.many.is_some() {
-            for c in &mut self.changes {
-                c.ticked = false;
-            }
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn line(
         &mut self,
@@ -854,7 +714,6 @@ impl Planner<'_> {
                 field: key,
                 before: old.to_string(),
                 after: String::new(),
-                ticked: false,
                 why: Vec::new(),
                 problem: None,
                 effect: None,
@@ -956,6 +815,7 @@ impl Planner<'_> {
         let Some(cols) = Columns::find(t, "Name") else {
             return;
         };
+        self.checked &= cols.col(linecheck::LINE_CHECK).is_some();
         self.columns(t, &cols, &READ_GLOBALS, &now.columns, &t.name);
         let (Some(name_col), Some(codes)) = (cols.col("Name"), linecheck::codes(now)) else {
             return;
@@ -989,8 +849,8 @@ impl Planner<'_> {
                     .date(t, *r, "Value")
                     .or_else(|| cols.date(t, *r, "Formula"));
                 let new = date.map_or(new, date_problem);
-                let check = self.check(&cols, t, *r, &codes[i]);
-                let doubts: Vec<Why> = check.err().into_iter().collect();
+                let changed = self.unchanged(&cols, t, *r, &codes[i]) == Some(false);
+                let doubts: &[Why] = if changed { &[Why::ChangedHere] } else { &[] };
                 let c = Change {
                     id: format!("global.{name}"),
                     sheet_row: r + 1,
@@ -999,22 +859,26 @@ impl Planner<'_> {
                     field: "global",
                     before: held,
                     after: String::new(),
-                    ticked: false,
                     why: Vec::new(),
                     problem: None,
                     effect: None,
                     target: Target::Global(name.clone()),
                 };
-                self.change(c, new, &doubts);
+                self.change(c, new, doubts);
             }
         }
     }
 }
 
+/// Whether a cell holds a formula, not a number or nothing.
+fn is_formula(held: &str) -> bool {
+    let held = held.trim();
+    !held.is_empty() && held.parse::<Dec>().is_err()
+}
+
 /// Whether formula `held` was cleared on the sheet.
 fn formula_cleared(held: &str, f: Option<&Value>) -> bool {
-    let held = held.trim();
-    f.is_some_and(Value::is_empty) && !held.is_empty() && held.parse::<Dec>().is_err()
+    f.is_some_and(Value::is_empty) && is_formula(held)
 }
 
 /// `b`'s globals alone, to try setting one.
@@ -1056,8 +920,7 @@ fn plan<'a>(b: &'a Budget, r: &'a Report, book: &'a Book) -> Result<Option<Plann
         r,
         book,
         foreign: false,
-        sorted: false,
-        many: None,
+        misplaced: false,
         sheet: String::new(),
         other_sheets: Vec::new(),
         globals_sheet: None,
@@ -1106,7 +969,6 @@ fn plan<'a>(b: &'a Budget, r: &'a Report, book: &'a Book) -> Result<Option<Plann
         p.changes
             .sort_by_key(|c| !matches!(c.target, Target::Global(_)));
     }
-    p.settle();
     Ok(Some(p))
 }
 
@@ -1158,8 +1020,7 @@ pub fn review(b: &Budget, book: &Book) -> Result<Option<Review>, String> {
     Ok(Some(Review {
         rows: p.rows,
         foreign: p.foreign,
-        sorted: p.sorted,
-        many: p.many,
+        misplaced: p.misplaced,
         sheet: p.sheet,
         other_sheets: p.other_sheets,
         globals_sheet: p.globals_sheet,

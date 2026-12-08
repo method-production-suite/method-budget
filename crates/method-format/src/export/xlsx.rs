@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use super::zip::{read_entries, ZipWriter};
-use super::{money_display_len, money_text, Cell, ExportError, Sheet, Workbook};
+use super::{money_display_len, money_text, Cell, ExportError, Sheet, Workbook, DETAIL};
 
 /// The longest text an Excel cell holds.
 pub const MAX_CELL_CHARS: usize = 32_767;
@@ -206,6 +206,12 @@ fn widths(sheet: &Sheet) -> Vec<usize> {
         .collect()
 }
 
+/// Whether the sheet gets filter buttons: the lines, which may be edited and
+/// brought back.
+fn filtered(sheet: &Sheet) -> bool {
+    sheet.name == DETAIL && !sheet.rows.is_empty()
+}
+
 fn worksheet(sheet: &Sheet, first: bool, strings: &mut Strings) -> String {
     let ncols = sheet.columns.len().max(1);
     let last = format!("{}{}", column_name(ncols - 1), sheet.rows.len() + 1);
@@ -265,9 +271,13 @@ fn worksheet(sheet: &Sheet, first: bool, strings: &mut Strings) -> String {
         }
         x.push_str("</row>");
     }
+    x.push_str("</sheetData>");
+    // Filter buttons over every column, so a sort from them moves whole rows.
+    if filtered(sheet) {
+        let _ = write!(x, "<autoFilter ref=\"A1:{last}\"/>");
+    }
     x.push_str(
-        "</sheetData>\
-         <pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>\
+        "<pageMargins left=\"0.7\" right=\"0.7\" top=\"0.75\" bottom=\"0.75\" header=\"0.3\" footer=\"0.3\"/>\
          </worksheet>",
     );
     x
@@ -340,7 +350,19 @@ fn workbook_xml(wb: &Workbook) -> String {
             n = i + 1
         );
     }
-    x.push_str("</sheets></workbook>");
+    x.push_str("</sheets>");
+    // The name a spreadsheet program keeps a sheet's filter range under.
+    if let Some((i, s)) = wb.sheets.iter().enumerate().find(|(_, s)| filtered(s)) {
+        let _ = write!(
+            x,
+            "<definedNames><definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"{i}\" hidden=\"1\">\
+             {}!$A$1:${}${}</definedName></definedNames>",
+            esc(s.name),
+            column_name(s.columns.len() - 1),
+            s.rows.len() + 1
+        );
+    }
+    x.push_str("</workbook>");
     x
 }
 

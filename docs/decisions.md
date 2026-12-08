@@ -5800,22 +5800,19 @@ stops that from happening unasked). Now Import Spreadsheet on an export of the b
 changes what is ticked.
 
 - **By Row ID only.** A row never finds its line by account or description.
-- **The Line Check says whether a line is as it was exported.** It is a code made from the line, in the last column of
-  the .xlsx Detail sheet (and of Globals). If the budget's line still gives it, the sheet's edits start ticked; if not,
-  they are listed unticked, as is everything from a CSV or an older export, which have no codes. CSV and
-  tab-delimited files keep their columns, since other programs read them by position. The budget file is unchanged.
-- **Unticked means unchanged.** Applying names each change with the value it replaces; if the budget has moved on since
-  the review, nothing is applied. It is one undo step.
-- **Not ticked unasked**: a number (or a sum of numbers) in place of a formula, in either column or on Globals, and a blank cell (which may be a formula the spreadsheet never
-  worked out). **Can't be ticked**: a formula and a value that were both changed and disagree, what isn't a number, a
-  name the budget doesn't have, a spreadsheet's error.
-- **Sorted without its Row IDs**, a sheet gives each line another's figures, and the Line Check, left behind with the
-  IDs, still agrees. So a row whose account, kind or line number isn't its line's starts unticked; and when several rows'
-  are, when descriptions have moved to other lines, or when a column's changes are its own cells in another order,
-  nothing is ticked and the review says why.
-- **When many lines change, nothing starts ticked** (ten or more and over a quarter of the rows, or three or more and
-  over half). That is more often something that happened to a whole column than a decision about every line, and Tick
-  All is one click when it was.
+- **Nothing starts ticked.** Every change is ticked by the person, and only ticked ones are made. Guessing which were
+  safe was tried and dropped: figures sorted onto the wrong lines and then raised 3% look like any other edit. **Tick All
+  Without Warnings** leaves the warned ones to be ticked one at a time, and is off for another budget's sheet.
+- **Warnings**: the line has changed in the budget since the export; the cell holds a formula; the sheet's cell is
+  blank; the row's account or kind isn't its line's (the sheet may have been sorted without its Row IDs).
+- **The Line Check** is how it knows a line has changed: a code made from the line, in the last column of the .xlsx
+  Detail sheet (and of Globals). CSV and tab-delimited files keep their columns, since other programs read them by
+  position, so the review of one says it can't tell. The budget file is unchanged.
+- **Filter buttons** cover every column of the .xlsx Detail sheet, so sorting from them moves whole rows.
+- **All or none.** Applying names each change with the value it replaces; if the budget has moved on since the review,
+  nothing is applied. It is one undo step.
+- **Can't be ticked**: a formula and a value that were both changed and disagree, what isn't a number, a name the budget
+  doesn't have, a spreadsheet's error.
 - **A date is never a number.** 1/2 typed into a spreadsheet's cell is saved as 46024. The .xlsx reader notes which cells
   are shown as dates or times, and those can't be ticked; nor can a date's text in a CSV.
 - **What wasn't read is said**: the export's columns that are missing or there twice, columns that aren't the

@@ -1,7 +1,7 @@
 // File > Import Spreadsheet… on an edited export of the budget in front
 // (src/sheet_import.rs; method-session's sheet_update): every cell that
 // differs, with what the budget holds and what the sheet says, each with a
-// box to tick. Rust says which start ticked. Update changes the ticked ones
+// box to tick. Nothing starts ticked. Update changes the ticked ones
 // as one undo step; nothing changes before that, and an unticked cell stays.
 //
 // Everything is drawn with el() and textContent: text from a spreadsheet is
@@ -32,7 +32,6 @@ const FIELDS = {
 
 const WHY = {
   changed_here: t('sheetupdate.why.changed_here'),
-  unchecked: t('sheetupdate.why.unchecked'),
   replaces_formula: t('sheetupdate.why.replaces_formula'),
   emptied: t('sheetupdate.why.emptied'),
   other_line: t('sheetupdate.why.other_line'),
@@ -64,7 +63,7 @@ export function picksFrom(changes, ticked) {
  */
 export function showUpdate(ctx, picked, review, addNew) {
   const changes = review.changes;
-  const ticked = new Set(changes.filter((c) => c.ticked && !c.problem).map((c) => c.id));
+  const ticked = new Set();
   const boxes = new Map();
   let seq = 0;
   // Off until Rust has said what the ticked changes come to.
@@ -105,9 +104,13 @@ export function showUpdate(ctx, picked, review, addNew) {
         }
         draw();
       };
-      const tickAll = (on) => {
+      // Cells with a warning are ticked one at a time.
+      const tickClear = () => {
+        for (const c of changes) if (!c.problem && !c.why.length) ticked.add(c.id);
+        refresh();
+      };
+      const tickNone = () => {
         ticked.clear();
-        if (on) for (const c of changes) if (!c.problem) ticked.add(c.id);
         refresh();
       };
 
@@ -121,8 +124,7 @@ export function showUpdate(ctx, picked, review, addNew) {
           else ticked.delete(c.id);
           refresh();
         });
-        // The sentence above the table says it for every row.
-        const why = c.problem ? [c.problem] : c.why.filter((w) => review.checked || w !== 'unchecked').map((w) => WHY[w] || w);
+        const why = c.problem ? [c.problem] : c.why.map((w) => WHY[w] || w);
         const effect = c.effect === null || c.effect === undefined ? '' : c.effect > 0 ? `+${money(c.effect)}` : money(c.effect);
         return el(
           'tr',
@@ -152,8 +154,7 @@ export function showUpdate(ctx, picked, review, addNew) {
 
       const parts = [];
       if (review.foreign) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.foreign') }));
-      if (review.sorted) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.sorted') }));
-      else if (review.many) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.many', { count: review.many }) }));
+      if (review.misplaced) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.misplaced') }));
       if (!review.foreign && !review.checked && changes.length) parts.push(el('p', { class: 'si-note', text: t('sheetupdate.unchecked') }));
       // What wasn't read comes before what differs: it may be why little does.
       const columns = (list) => ({ columns: list.join(', ') });
@@ -169,8 +170,9 @@ export function showUpdate(ctx, picked, review, addNew) {
       if (changes.length) {
         const all = el('button', { class: 'btn', text: t('sheetupdate.all'), attrs: { type: 'button' } });
         const none = el('button', { class: 'btn', text: t('sheetupdate.none'), attrs: { type: 'button' } });
-        all.addEventListener('click', () => tickAll(true));
-        none.addEventListener('click', () => tickAll(false));
+        all.disabled = review.foreign;
+        all.addEventListener('click', tickClear);
+        none.addEventListener('click', tickNone);
         const table = el(
           'table',
           { class: 'si-table' },

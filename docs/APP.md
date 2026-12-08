@@ -2628,7 +2628,7 @@ JSON, all under **File > Export Spreadsheet, CSV or JSON**. JSON comes back whol
 itself JSON ([FORMAT.md](FORMAT.md)), so another program can read and change one, and File >
 Open opens it, named `.mthd` or `.json`. A spreadsheet's changes come back with File > Import Spreadsheet…: on an
 edited export of the budget in front, it lists what differs and changes what you tick, adding no lines. The .xlsx is
-the one to edit: its Line Check column says which lines are as they were exported, so their edits start ticked.
+the one to edit: its Line Check column says which lines have changed here since it was exported.
 
 **File > Export Spreadsheet, CSV or JSON** has these items, each asking where to save with a native Save dialog
 (in the budget's folder, named after its file or, untitled, its title):
@@ -2741,7 +2741,7 @@ changes:
   saved again by another program, is known too. (The check against the sheet's totals can't tell: a line added twice matches the sheet both times.)
 - **An export of this budget, edited.** A sheet with this budget's Row IDs opens **Update from spreadsheet** instead
   (js/sheetupdate.js; decisions.md, entry 109): every cell that differs, with the budget's value, the sheet's and what it
-  does to the grand total, each with a box. Update changes the ticked ones as one undo step; unticked
+  does to the grand total, each with a box. Nothing starts ticked. Update changes the ticked ones as one undo step; unticked
   cells stay. Rows that match no line, and edits to what isn't read, are listed. **Add Every Row as New Lines…** goes to the
   ordinary import.
 - **Check against the sheet's totals.** With a line total column mapped, each imported
@@ -2791,7 +2791,7 @@ the same line totals and grand total (tested).
 | `sheet_import_pick` | none (shows the Open dialog) | `{token, file, kind, sheets: [{name, hidden, rows, columns, truncated}], sheet, fields}`, or `null` when cancelled; `file` is the name only |
 | `sheet_import_preview` | `token`, `request` (`{sheet, header_row, mapping: {field: column}, detect_header, guess, create_accounts, create_setup, default_account, target}`, `target` `"new"` for a new tab) | the preview: `{header_row, signature, mapping, columns, raw, lines, line_count, skipped, skipped_count, warnings, warning_count, headings, new_categories, new_accounts, matched_accounts, added, dropped, notes, reconciliation, grand_total_before, grand_total_after, calc_error, truncated}`; changes nothing |
 | `sheet_import` | `token`, `request` | `{view, message}`: into the budget as one undo step, or a new tab in front |
-| `sheet_update_review` | `token` | `{rows, foreign, sorted, many, checked, sheet, other_sheets, globals_sheet, missing_columns, repeated_columns, extra_columns, changes: [{id, sheet_row, account, what, field, before, after, ticked, why, problem, effect}], skipped, skipped_count, missing, total}`, or `null` when the file isn't an export of this budget |
+| `sheet_update_review` | `token` | `{rows, foreign, misplaced, checked, sheet, other_sheets, globals_sheet, missing_columns, repeated_columns, extra_columns, changes: [{id, sheet_row, account, what, field, before, after, why, problem, effect}], skipped, skipped_count, missing, total}`, or `null` when the file isn't an export of this budget |
 | `sheet_update_totals` | `token`, `picks` (`[{id, before, after}]`, the ticked changes as shown) | `{before, after}`: the grand total now, and with them |
 | `sheet_update` | `token`, `picks` | `{view, message}`: all of them as one undo step, or none |
 
