@@ -5803,8 +5803,12 @@ changes what is ticked.
 - **Nothing starts ticked.** Every change is ticked by the person, and only ticked ones are made. Guessing which were
   safe was tried and dropped: figures sorted onto the wrong lines and then raised 3% look like any other edit. **Tick All
   Without Warnings** leaves the warned ones to be ticked one at a time, and is off for another budget's sheet.
-- **Warnings**: the line has changed in the budget since the export; the cell holds a formula; the sheet's cell is
+- **Warnings**: the line may have changed in the budget since the export; the cell holds a formula; the sheet's cell is
   blank; the row's account or kind isn't its line's (the sheet may have been sorted without its Row IDs).
+- **Rows that traded values** are warned of too, for a sort of some columns that crosses no account: lines whose new cells
+  are another changed line's, all the way round (A has B's, B has A's). Giving many lines one rate, copying one line's
+  values to others or raising every rate never closes the ring, so it isn't warned of. Two lines that swap one cell aren't
+  either, nor figures sorted and then changed: those can't be told from ordinary edits.
 - **The Line Check** is how it knows a line has changed: a code made from the line, in the last column of the .xlsx
   Detail sheet (and of Globals). CSV and tab-delimited files keep their columns, since other programs read them by
   position, so the review of one says it can't tell. The budget file is unchanged.

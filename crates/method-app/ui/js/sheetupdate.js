@@ -35,6 +35,7 @@ const WHY = {
   replaces_formula: t('sheetupdate.why.replaces_formula'),
   emptied: t('sheetupdate.why.emptied'),
   other_line: t('sheetupdate.why.other_line'),
+  reshuffled: t('sheetupdate.why.reshuffled'),
 };
 
 const SKIP = {
@@ -155,6 +156,7 @@ export function showUpdate(ctx, picked, review, addNew) {
       const parts = [];
       if (review.foreign) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.foreign') }));
       if (review.misplaced) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.misplaced') }));
+      if (review.reshuffled) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.reshuffled') }));
       if (!review.foreign && !review.checked && changes.length) parts.push(el('p', { class: 'si-note', text: t('sheetupdate.unchecked') }));
       // What wasn't read comes before what differs: it may be why little does.
       const columns = (list) => ({ columns: list.join(', ') });

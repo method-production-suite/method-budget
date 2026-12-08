@@ -863,3 +863,248 @@ fn accounts_turned_into_dates_in_a_csv_still_find_their_lines() {
     assert_eq!(r.changes.len(), 1, "{:?}", r.changes);
     assert!(!clear(&r.changes[0]));
 }
+
+// ---------------------------------------------------------------------------
+// Sorted within an account, and edits that only look like it
+
+/// An account of plain lines whose descriptions, rates and Xs all differ.
+fn with_plain_account() -> (Budget, Vec<RowId>) {
+    let mut b = field_station();
+    let a = b
+        .categories_mut()
+        .flat_map(|c| &mut c.accounts)
+        .find(|a| {
+            a.details.len() >= 5
+                && a.details
+                    .iter()
+                    .all(|d| d.kind == method_core::RowKind::Line)
+        })
+        .unwrap();
+    for (i, d) in a.details.iter_mut().enumerate() {
+        d.amount = method_core::Formula("2".into());
+        d.x = method_core::Formula(format!("{}", i + 1));
+        d.rate = method_core::Formula(format!("{}", (i + 1) * 100));
+    }
+    let ids = a.details.iter().map(|d| d.id).collect();
+    (b, ids)
+}
+
+/// The sheet of `b` with `titles` of the rows of `ids` in the order `to`
+/// gives.
+fn resorted(b: &Budget, ids: &[RowId], titles: &[&str], to: &dyn Fn(usize) -> usize) -> Book {
+    let mut book = xlsx(b);
+    let t = table(&mut book, "Detail").clone();
+    for (n, id) in ids.iter().enumerate() {
+        let from = row_of(&t, ids[to(n)]);
+        for title in titles {
+            set(&mut book, *id, title, t.cell(from, col(&t, title)).clone());
+        }
+    }
+    book
+}
+
+fn is_warned(c: &Change) -> bool {
+    c.why.contains(&Why::Reshuffled)
+}
+
+const FIGURES: [&str; 4] = ["X", "X Unit", "Rate Formula", "Rate"];
+
+#[test]
+fn an_account_sorted_without_its_row_ids_is_warned_of() {
+    let (b, ids) = with_plain_account();
+    let n = ids.len();
+    let all = ["Description", "X", "Rate Formula", "Rate"];
+    for titles in [
+        &all[..],
+        &FIGURES,
+        &["Rate Formula", "Rate"],
+        &["Rate"],
+        &["Description"],
+    ] {
+        let orders: [&dyn Fn(usize) -> usize; 2] = [&|i| n - 1 - i, &|i| (i + 1) % n];
+        for to in orders {
+            let r = the_review(&b, &resorted(&b, &ids, titles, to));
+            assert!(r.reshuffled && r.changes.len() >= 4, "{titles:?}");
+            assert!(
+                r.changes.iter().all(is_warned),
+                "{titles:?}: {:?}",
+                r.changes
+            );
+            assert!(all_clear(&r).is_empty());
+        }
+    }
+    // Two rows changed places.
+    let swap = |i: usize| [1, 0].get(i).copied().unwrap_or(i);
+    let r = the_review(&b, &resorted(&b, &ids, &FIGURES, &swap));
+    assert!(r.changes.len() >= 4 && r.changes.iter().all(is_warned));
+    // The sample's own lines, formulas and all.
+    let b = field_station();
+    let a = b
+        .categories()
+        .flat_map(|c| &c.accounts)
+        .find(|a| a.code == "24-03")
+        .unwrap();
+    let ids: Vec<RowId> = a.details.iter().map(|d| d.id).collect();
+    let block = [
+        "Description",
+        "Amount Formula",
+        "Amount",
+        "Unit",
+        "X",
+        "X Unit",
+        "Rate Formula",
+        "Rate",
+    ];
+    let r = the_review(&b, &resorted(&b, &ids, &block, &|i| ids.len() - 1 - i));
+    assert!(
+        r.changes.len() > 20 && all_clear(&r).is_empty(),
+        "{:?}",
+        all_clear(&r)
+    );
+}
+
+/// A sort with real edits among it: the sorted rows are warned of, and an
+/// edit elsewhere isn't.
+#[test]
+fn edits_beside_a_sort_dont_hide_it_and_arent_warned_of() {
+    let (b, ids) = with_plain_account();
+    let n = ids.len();
+    let mut book = resorted(
+        &b,
+        &ids,
+        &["Description", "X", "Rate Formula", "Rate"],
+        &|i| n - 1 - i,
+    );
+    set(&mut book, ids[0], "Location", Value::Empty);
+    set(&mut book, ids[0], "Rate", num("77777"));
+    set(&mut book, ids[0], "Rate Formula", num("77777"));
+    let far = edit::details(&b)
+        .filter(|d| d.kind == method_core::RowKind::Line && plain(&d.rate) && !ids.contains(&d.id))
+        .last()
+        .unwrap()
+        .id;
+    set(&mut book, far, "Rate", num("88888"));
+    let r = the_review(&b, &book);
+    for c in &r.changes {
+        assert_eq!(is_warned(c), c.id != format!("{far}.rate"), "{c:?}");
+    }
+    assert_eq!(all_clear(&r).len(), 1);
+}
+
+/// One column of the whole sheet, sorted over its accounts.
+#[test]
+fn a_column_sorted_over_accounts_is_warned_of() {
+    let mut b = field_station();
+    let mut ids = Vec::new();
+    for d in b
+        .categories_mut()
+        .flat_map(|c| &mut c.accounts)
+        .flat_map(|a| &mut a.details)
+        .filter(|d| d.kind == method_core::RowKind::Line)
+    {
+        d.rate = method_core::Formula(format!("{}", 1000 + d.id));
+        ids.push(d.id);
+    }
+    let n = ids.len();
+    let book = resorted(&b, &ids, &["Rate Formula", "Rate"], &|i| n - 1 - i);
+    let r = the_review(&b, &book);
+    assert!(r.changes.len() > 100 && r.changes.iter().all(is_warned));
+}
+
+#[test]
+fn ordinary_edits_arent_taken_for_a_sort() {
+    let (b, ids) = with_plain_account();
+    let lines: Vec<Detail> = edit::details(&b)
+        .filter(|d| d.kind == method_core::RowKind::Line && plain(&d.rate) && plain(&d.x))
+        .cloned()
+        .collect();
+    let dec = |f: &method_core::Formula| f.0.parse::<Dec>().unwrap();
+    type Edit<'a> = Box<dyn Fn(&mut Book) + 'a>;
+    let each = |title: &'static str, v: &'static dyn Fn(&Detail) -> Value| -> Edit<'_> {
+        let lines = &lines;
+        Box::new(move |book| {
+            for d in lines {
+                set(book, d.id, title, v(d));
+            }
+        })
+    };
+    let edits: Vec<(&str, Edit<'_>)> = vec![
+        ("one rate on every line", each("Rate", &|_| num("500"))),
+        ("one X on every line", each("X", &|_| num("2"))),
+        (
+            "a description on every line",
+            each("Description", &|_| text("Allowance")),
+        ),
+        (
+            "every rate up 10%",
+            each("Rate", &|d| {
+                let up: Dec = "1.1".parse().unwrap();
+                num(&d
+                    .rate
+                    .0
+                    .parse::<Dec>()
+                    .unwrap()
+                    .checked_mul(up)
+                    .unwrap()
+                    .to_string())
+            }),
+        ),
+        (
+            "each rate to the next line's, up the ladder",
+            Box::new(|book| {
+                for id in &ids {
+                    let up = dec(&detail(&b, *id).rate)
+                        .checked_add(Dec::from_int(100))
+                        .unwrap();
+                    set(book, *id, "Rate", num(&up.to_string()));
+                    set(book, *id, "X", num("3"));
+                }
+            }),
+        ),
+        (
+            "one line's figures copied to the others",
+            Box::new(|book| {
+                let d = detail(&b, ids[0]);
+                for id in &ids[1..] {
+                    set(book, *id, "Rate", num(&d.rate.0));
+                    set(book, *id, "X", num(&d.x.0));
+                    set(book, *id, "Description", text(&d.description));
+                }
+            }),
+        ),
+        (
+            "and that line changed too",
+            Box::new(|book| {
+                let d = detail(&b, ids[0]);
+                set(book, ids[0], "Rate", num("9999"));
+                set(book, ids[0], "X", num("99"));
+                for id in &ids[1..] {
+                    set(book, *id, "Rate", num(&d.rate.0));
+                    set(book, *id, "X", num(&d.x.0));
+                }
+            }),
+        ),
+        (
+            "two lines' rates swapped",
+            Box::new(|book| {
+                set(book, ids[0], "Rate", num(&detail(&b, ids[1]).rate.0));
+                set(book, ids[1], "Rate", num(&detail(&b, ids[0]).rate.0));
+            }),
+        ),
+        (
+            "a unit changed on some and changed back on others",
+            Box::new(|book| {
+                for (i, id) in ids.iter().enumerate() {
+                    set(book, *id, "Unit", text(["Week", "Day"][i % 2]));
+                }
+            }),
+        ),
+    ];
+    for (what, make) in edits {
+        let mut book = xlsx(&b);
+        make(&mut book);
+        let r = the_review(&b, &book);
+        assert!(!r.changes.is_empty(), "{what}");
+        assert!(!r.reshuffled, "{what}: {:?}", r.changes);
+    }
+}

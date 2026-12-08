@@ -76,6 +76,9 @@ pub enum Why {
     Emptied,
     /// The row's account or kind isn't its line's.
     OtherLine,
+    /// Its values are another changed line's, and that line's are a third's
+    /// or its own: lines traded places.
+    Reshuffled,
 }
 
 /// One cell that differs.
@@ -148,6 +151,8 @@ pub struct Review {
     pub foreign: bool,
     /// Some rows' account or kind isn't their line's.
     pub misplaced: bool,
+    /// Some rows' values were other rows' ([`Why::Reshuffled`]).
+    pub reshuffled: bool,
     /// The sheet read for lines, and others that would have done.
     pub sheet: String,
     pub other_sheets: Vec<String>,
@@ -647,6 +652,7 @@ impl Planner<'_> {
                 }
             }
         }
+        self.warn_reshuffled(&here, now);
         Some(())
     }
 
@@ -689,6 +695,49 @@ impl Planner<'_> {
                 self.columns[2].push(named(title));
             } else if (cols.header + 1..t.rows.len()).any(|r| !t.cell(r, c).is_empty()) {
                 self.columns[2].push(named(&export::xlsx::column_name(c)));
+            }
+        }
+    }
+
+    /// Warns of lines that traded places ([`reshuffled`]).
+    fn warn_reshuffled(&mut self, here: &[(&str, &Detail)], now: &export::Sheet) {
+        let key = |cell: &str, text: &str| {
+            let number = ["amount", "x", "rate", "x4"].contains(&cell);
+            match self.value_of(text) {
+                Some(d) if number => d.to_string(),
+                _ => squash(text),
+            }
+        };
+        let mut will: HashMap<RowId, BTreeMap<&'static str, String>> = HashMap::new();
+        for c in self.changes.iter().filter(|c| c.problem.is_none()) {
+            if let Target::Line(id, _) = c.target {
+                let cells = will.entry(id).or_default();
+                cells.insert(c.field, key(c.field, &c.after));
+            }
+        }
+        let at: Vec<(&'static str, usize)> = CELLS
+            .iter()
+            .filter_map(|(k, title)| Some((*k, now.columns.iter().position(|c| c == title)?)))
+            .collect();
+        let lines: Vec<Changed<'_>> = here
+            .iter()
+            .zip(&now.rows)
+            .filter_map(|((account, d), row)| {
+                Some(Changed {
+                    id: d.id,
+                    account,
+                    was: at
+                        .iter()
+                        .map(|(k, c)| (*k, key(k, &csv::raw_text(&row[*c]))))
+                        .collect(),
+                    will: will.remove(&d.id)?,
+                })
+            })
+            .collect();
+        let warn = reshuffled(&lines);
+        for c in &mut self.changes {
+            if matches!(c.target, Target::Line(id, _) if warn.contains(&id)) {
+                c.why.push(Why::Reshuffled);
             }
         }
     }
@@ -876,6 +925,109 @@ fn is_formula(held: &str) -> bool {
     !held.is_empty() && held.parse::<Dec>().is_err()
 }
 
+/// The cells a change can be to, with the export's column of their values.
+const CELLS: [(&str, &str); 14] = [
+    ("description", "Description"),
+    ("amount", "Amount"),
+    ("unit", "Unit"),
+    ("x", "X"),
+    ("unit2", "X Unit"),
+    ("rate", "Rate"),
+    ("unit3", "Rate Unit"),
+    ("x4", "4X"),
+    ("unit4", "4X Unit"),
+    ("currency", "Currency"),
+    ("fringes", "Fringes"),
+    ("groups", "Groups"),
+    ("set", "Set"),
+    ("location", "Location"),
+];
+
+/// A line the sheet changes: what its cells hold, and what the changed ones
+/// would hold.
+struct Changed<'a> {
+    id: RowId,
+    account: &'a str,
+    was: BTreeMap<&'static str, String>,
+    will: BTreeMap<&'static str, String>,
+}
+
+impl Changed<'_> {
+    /// Whether this line's new cells are mostly `other`'s: its description,
+    /// or at least two cells and more than half.
+    fn takes(&self, other: &Changed<'_>) -> bool {
+        let same = |(k, v): &(&&str, &String)| other.was.get(**k) == Some(*v);
+        let n = self.will.iter().filter(same).count();
+        let described = self
+            .will
+            .get("description")
+            .is_some_and(|d| !d.is_empty() && other.was.get("description") == Some(d));
+        described || n >= 2 && n * 2 > self.will.len()
+    }
+}
+
+/// The lines of `group` that traded places: each takes another's cells and
+/// has its own taken, all the way round. An edit that only makes lines alike,
+/// or raises them all, has an end, and everything along it drops out.
+fn rings<'g>(
+    group: &[&'g Changed<'g>],
+    takes: &dyn Fn(&Changed<'_>, &Changed<'_>) -> bool,
+) -> Vec<&'g Changed<'g>> {
+    let mut left = group.to_vec();
+    loop {
+        let all = left.clone();
+        left.retain(|a| {
+            let mut others = all.iter().filter(|b| b.id != a.id);
+            others.clone().any(|b| takes(a, b)) && others.any(|b| takes(b, a))
+        });
+        if left.len() == all.len() {
+            return left;
+        }
+    }
+}
+
+/// The lines whose cells the sheet has in another order: rows sorted with
+/// some of their columns left behind. Within an account two are enough, over
+/// the whole sheet it takes three.
+fn reshuffled(lines: &[Changed<'_>]) -> BTreeSet<RowId> {
+    let mut groups: BTreeMap<&str, Vec<&Changed<'_>>> = BTreeMap::new();
+    for l in lines {
+        groups.entry(l.account).or_default().push(l);
+    }
+    let whole: Vec<&Changed<'_>> = lines.iter().collect();
+    let each = groups.into_values().map(|g| (g, 2)).chain([(whole, 3)]);
+    let mut out = BTreeSet::new();
+    for (group, least) in each {
+        let ring = rings(&group, &|a, b| a.takes(b));
+        if ring.len() >= least {
+            out.extend(ring.iter().map(|l| l.id));
+        }
+        // One column by itself: the same values, each as often as before.
+        for (key, _) in CELLS {
+            let here: Vec<&Changed<'_>> = group
+                .iter()
+                .copied()
+                .filter(|l| l.will.contains_key(key))
+                .collect();
+            let ring = rings(&here, &|a, b| a.will.get(key) == b.was.get(key));
+            let sorted = |of: &dyn Fn(&Changed<'_>) -> Option<String>| {
+                let mut v: Vec<Option<String>> = ring.iter().map(|l| of(l)).collect();
+                v.sort();
+                v
+            };
+            let was = sorted(&|l| l.was.get(key).cloned());
+            let mut kinds = was.clone();
+            kinds.dedup();
+            // Two values trading places may be a tag moved between lines.
+            let telling = kinds.len() >= 3 || ["amount", "rate"].contains(&key);
+            if ring.len() >= 3 && telling && was == sorted(&|l| l.will.get(key).cloned()) {
+                out.extend(ring.iter().map(|l| l.id));
+            }
+        }
+    }
+    out
+}
+
 /// Whether formula `held` was cleared on the sheet.
 fn formula_cleared(held: &str, f: Option<&Value>) -> bool {
     f.is_some_and(Value::is_empty) && is_formula(held)
@@ -1003,6 +1155,7 @@ pub fn review(b: &Budget, book: &Book) -> Result<Option<Review>, String> {
         return Ok(None);
     };
     let mut changes = p.changes;
+    let reshuffled = changes.iter().any(|c| c.why.contains(&Why::Reshuffled));
     let [missing_columns, repeated_columns, extra_columns] = p.columns;
     if changes.len() <= EFFECTS {
         // Copied once a change: without the saved versions, which no total uses.
@@ -1021,6 +1174,7 @@ pub fn review(b: &Budget, book: &Book) -> Result<Option<Review>, String> {
         rows: p.rows,
         foreign: p.foreign,
         misplaced: p.misplaced,
+        reshuffled,
         sheet: p.sheet,
         other_sheets: p.other_sheets,
         globals_sheet: p.globals_sheet,
