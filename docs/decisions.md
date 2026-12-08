@@ -5807,8 +5807,10 @@ changes what is ticked.
   blank; the row's account or kind isn't its line's (the sheet may have been sorted without its Row IDs).
 - **Rows that traded values** are warned of too, for a sort of some columns that crosses no account: lines whose new cells
   are another changed line's, all the way round (A has B's, B has A's). Giving many lines one rate, copying one line's
-  values to others or raising every rate never closes the ring, so it isn't warned of. Two lines that swap one cell aren't
-  either, nor figures sorted and then changed: those can't be told from ordinary edits.
+  values to others or raising every rate never closes the ring, so it isn't warned of. Over the whole sheet, where lines
+  trade values by chance, it takes five lines (and three different values, in one column). **Known misses**, because they
+  can't be told from ordinary edits: two lines that swap one cell, figures sorted and then changed, and a column of
+  different values shifted down a row, whose first line has a new value and so never closes the ring.
 - **The Line Check** is how it knows a line has changed: a code made from the line, in the last column of the .xlsx
   Detail sheet (and of Globals). CSV and tab-delimited files keep their columns, since other programs read them by
   position, so the review of one says it can't tell. The budget file is unchanged.

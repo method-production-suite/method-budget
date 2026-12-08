@@ -708,17 +708,15 @@ impl Planner<'_> {
                 _ => squash(text),
             }
         };
-        let mut will: HashMap<RowId, BTreeMap<&'static str, String>> = HashMap::new();
+        let mut will: HashMap<RowId, [Option<String>; CELLS.len()]> = HashMap::new();
         for c in self.changes.iter().filter(|c| c.problem.is_none()) {
             if let Target::Line(id, _) = c.target {
-                let cells = will.entry(id).or_default();
-                cells.insert(c.field, key(c.field, &c.after));
+                if let Some(at) = CELLS.iter().position(|(k, _)| *k == c.field) {
+                    will.entry(id).or_default()[at] = Some(key(c.field, &c.after));
+                }
             }
         }
-        let at: Vec<(&'static str, usize)> = CELLS
-            .iter()
-            .filter_map(|(k, title)| Some((*k, now.columns.iter().position(|c| c == title)?)))
-            .collect();
+        let at = CELLS.map(|(k, title)| (k, now.columns.iter().position(|c| c == title)));
         let lines: Vec<Changed<'_>> = here
             .iter()
             .zip(&now.rows)
@@ -727,9 +725,7 @@ impl Planner<'_> {
                     id: d.id,
                     account,
                     was: at
-                        .iter()
-                        .map(|(k, c)| (*k, key(k, &csv::raw_text(&row[*c]))))
-                        .collect(),
+                        .map(|(k, c)| c.map_or(String::new(), |c| key(k, &csv::raw_text(&row[c])))),
                     will: will.remove(&d.id)?,
                 })
             })
@@ -944,84 +940,182 @@ const CELLS: [(&str, &str); 14] = [
 ];
 
 /// A line the sheet changes: what its cells hold, and what the changed ones
-/// would hold.
+/// would hold, in [`CELLS`]' order.
 struct Changed<'a> {
     id: RowId,
     account: &'a str,
-    was: BTreeMap<&'static str, String>,
-    will: BTreeMap<&'static str, String>,
+    was: [String; CELLS.len()],
+    will: [Option<String>; CELLS.len()],
 }
 
-impl Changed<'_> {
-    /// Whether this line's new cells are mostly `other`'s: its description,
-    /// or at least two cells and more than half.
-    fn takes(&self, other: &Changed<'_>) -> bool {
-        let same = |(k, v): &(&&str, &String)| other.was.get(**k) == Some(*v);
-        let n = self.will.iter().filter(same).count();
-        let described = self
-            .will
-            .get("description")
-            .is_some_and(|d| !d.is_empty() && other.was.get("description") == Some(d));
-        described || n >= 2 && n * 2 > self.will.len()
+/// A [`Changed`] line with each different text as a number, so that comparing
+/// two lines is quick.
+struct Cells {
+    was: [u32; CELLS.len()],
+    will: [Option<u32>; CELLS.len()],
+    /// How many cells change.
+    n: usize,
+}
+
+impl Cells {
+    /// Whether this line's new cells are mostly `other`'s: at least two, and
+    /// more than half or the description among them.
+    fn takes(&self, other: &Cells) -> bool {
+        let same = |c: usize| self.will[c] == Some(other.was[c]);
+        let n = (0..CELLS.len()).filter(|c| same(*c)).count();
+        n >= 2 && (n * 2 > self.n || same(0))
     }
 }
 
 /// The lines of `group` that traded places: each takes another's cells and
 /// has its own taken, all the way round. An edit that only makes lines alike,
 /// or raises them all, has an end, and everything along it drops out.
-fn rings<'g>(
-    group: &[&'g Changed<'g>],
-    takes: &dyn Fn(&Changed<'_>, &Changed<'_>) -> bool,
-) -> Vec<&'g Changed<'g>> {
-    let mut left = group.to_vec();
-    loop {
-        let all = left.clone();
-        left.retain(|a| {
-            let mut others = all.iter().filter(|b| b.id != a.id);
-            others.clone().any(|b| takes(a, b)) && others.any(|b| takes(b, a))
-        });
-        if left.len() == all.len() {
-            return left;
+///
+/// Every pair is compared once to count who takes from whom, and the lines
+/// left again only as each one drops out, so at most twice over.
+fn rings(all: &[Cells], group: &[usize]) -> Vec<usize> {
+    // One changed cell takes from nobody.
+    let g: Vec<&Cells> = group
+        .iter()
+        .map(|i| &all[*i])
+        .filter(|l| l.n >= 2)
+        .collect();
+    let at: Vec<usize> = group.iter().copied().filter(|i| all[*i].n >= 2).collect();
+    let mut takes = vec![0usize; g.len()];
+    let mut taken = vec![0usize; g.len()];
+    for a in 0..g.len() {
+        for b in (0..g.len()).filter(|b| *b != a) {
+            if g[a].takes(g[b]) {
+                takes[a] += 1;
+                taken[b] += 1;
+            }
         }
     }
+    let mut left = vec![true; g.len()];
+    let mut out: Vec<usize> = Vec::new();
+    for i in 0..g.len() {
+        if takes[i] == 0 || taken[i] == 0 {
+            left[i] = false;
+            out.push(i);
+        }
+    }
+    while let Some(x) = out.pop() {
+        for i in 0..g.len() {
+            if !left[i] {
+                continue;
+            }
+            if g[i].takes(g[x]) {
+                takes[i] -= 1;
+            }
+            if g[x].takes(g[i]) {
+                taken[i] -= 1;
+            }
+            if takes[i] == 0 || taken[i] == 0 {
+                left[i] = false;
+                out.push(i);
+            }
+        }
+    }
+    (0..g.len()).filter(|i| left[*i]).map(|i| at[i]).collect()
+}
+
+/// [`rings`] in column `c` alone: a line takes from every line that held its
+/// new value. Counted by value, so however long the chain, each line is
+/// looked at once or twice.
+fn column_rings(all: &[Cells], group: &[usize], c: usize) -> Vec<usize> {
+    let moved = |i: &usize| all[*i].will[c].is_some_and(|w| w != all[*i].was[c]);
+    let lines: Vec<(usize, u32, u32)> = group
+        .iter()
+        .copied()
+        .filter(moved)
+        .filter_map(|i| Some((i, all[i].was[c], all[i].will[c]?)))
+        .collect();
+    // By value: the lines that held it, and that would.
+    let mut held: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut wanted: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (n, (_, was, will)) in lines.iter().enumerate() {
+        held.entry(*was).or_default().push(n);
+        wanted.entry(*will).or_default().push(n);
+    }
+    let count = |m: &HashMap<u32, Vec<usize>>| -> HashMap<u32, usize> {
+        m.iter().map(|(v, l)| (*v, l.len())).collect()
+    };
+    let (mut holding, mut wanting) = (count(&held), count(&wanted));
+    let mut left = vec![true; lines.len()];
+    let mut out: Vec<usize> = Vec::new();
+    for (n, (_, was, will)) in lines.iter().enumerate() {
+        if !holding.contains_key(will) || !wanting.contains_key(was) {
+            left[n] = false;
+            out.push(n);
+        }
+    }
+    while let Some(n) = out.pop() {
+        let (_, was, will) = lines[n];
+        // The last to hold (or want) a value: those that want (or hold) it
+        // have nobody now.
+        for (counts, value, others) in [(&mut holding, was, &wanted), (&mut wanting, will, &held)] {
+            let Some(k) = counts.get_mut(&value) else {
+                continue;
+            };
+            *k -= 1;
+            if *k == 0 {
+                for o in others.get(&value).into_iter().flatten() {
+                    if std::mem::replace(&mut left[*o], false) {
+                        out.push(*o);
+                    }
+                }
+            }
+        }
+    }
+    (0..lines.len())
+        .filter(|n| left[*n])
+        .map(|n| lines[n].0)
+        .collect()
 }
 
 /// The lines whose cells the sheet has in another order: rows sorted with
-/// some of their columns left behind. Within an account two are enough, over
-/// the whole sheet it takes three.
+/// some of their columns left behind. Over the whole sheet, where more lines
+/// trade values by chance, it takes more of them than within an account.
 fn reshuffled(lines: &[Changed<'_>]) -> BTreeSet<RowId> {
-    let mut groups: BTreeMap<&str, Vec<&Changed<'_>>> = BTreeMap::new();
-    for l in lines {
-        groups.entry(l.account).or_default().push(l);
+    let mut texts: HashMap<&str, u32> = HashMap::new();
+    let mut number = |s| {
+        let next = texts.len() as u32;
+        *texts.entry(s).or_insert(next)
+    };
+    let all: Vec<Cells> = lines
+        .iter()
+        .map(|l| Cells {
+            was: l.was.each_ref().map(|s| number(s)),
+            will: l.will.each_ref().map(|s| s.as_deref().map(&mut number)),
+            n: l.will.iter().flatten().count(),
+        })
+        .collect();
+    let mut accounts: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, l) in lines.iter().enumerate() {
+        accounts.entry(l.account).or_default().push(i);
     }
-    let whole: Vec<&Changed<'_>> = lines.iter().collect();
-    let each = groups.into_values().map(|g| (g, 2)).chain([(whole, 3)]);
+    let whole = (0..lines.len()).collect();
+    let groups = accounts.into_values().map(|g| (g, false));
     let mut out = BTreeSet::new();
-    for (group, least) in each {
-        let ring = rings(&group, &|a, b| a.takes(b));
-        if ring.len() >= least {
-            out.extend(ring.iter().map(|l| l.id));
+    for (group, whole) in groups.chain([(whole, true)]) {
+        let ring = rings(&all, &group);
+        if ring.len() >= if whole { 5 } else { 2 } {
+            out.extend(ring.iter().map(|i| lines[*i].id));
         }
         // One column by itself: the same values, each as often as before.
-        for (key, _) in CELLS {
-            let here: Vec<&Changed<'_>> = group
-                .iter()
-                .copied()
-                .filter(|l| l.will.contains_key(key))
-                .collect();
-            let ring = rings(&here, &|a, b| a.will.get(key) == b.was.get(key));
-            let sorted = |of: &dyn Fn(&Changed<'_>) -> Option<String>| {
-                let mut v: Vec<Option<String>> = ring.iter().map(|l| of(l)).collect();
-                v.sort();
-                v
-            };
-            let was = sorted(&|l| l.was.get(key).cloned());
-            let mut kinds = was.clone();
-            kinds.dedup();
+        for (c, (key, _)) in CELLS.iter().enumerate() {
+            let ring = column_rings(&all, &group, c);
+            let mut was: Vec<u32> = ring.iter().map(|i| all[*i].was[c]).collect();
+            let mut will: Vec<u32> = ring.iter().filter_map(|i| all[*i].will[c]).collect();
+            was.sort_unstable();
+            will.sort_unstable();
+            let mut values = was.clone();
+            values.dedup();
             // Two values trading places may be a tag moved between lines.
-            let telling = kinds.len() >= 3 || ["amount", "rate"].contains(&key);
-            if ring.len() >= 3 && telling && was == sorted(&|l| l.will.get(key).cloned()) {
-                out.extend(ring.iter().map(|l| l.id));
+            let figures = ["amount", "rate"].contains(key);
+            let telling = values.len() >= 3 || figures && !whole;
+            if ring.len() >= if whole { 5 } else { 3 } && telling && was == will {
+                out.extend(ring.iter().map(|i| lines[*i].id));
             }
         }
     }

@@ -1013,7 +1013,20 @@ fn a_column_sorted_over_accounts_is_warned_of() {
 
 #[test]
 fn ordinary_edits_arent_taken_for_a_sort() {
-    let (b, ids) = with_plain_account();
+    let (mut b, ids) = with_plain_account();
+    let mut ones_and_twos = Vec::new();
+    for a in b.categories_mut().flat_map(|c| &mut c.accounts) {
+        let i = ones_and_twos.len();
+        if let Some(d) = a
+            .details
+            .iter_mut()
+            .find(|d| i < 4 && d.kind == method_core::RowKind::Line && !ids.contains(&d.id))
+        {
+            d.amount = method_core::Formula(["1", "1", "2", "2"][i].into());
+            ones_and_twos.push(d.id);
+        }
+    }
+    let b = b;
     let lines: Vec<Detail> = edit::details(&b)
         .filter(|d| d.kind == method_core::RowKind::Line && plain(&d.rate) && plain(&d.x))
         .cloned()
@@ -1092,6 +1105,33 @@ fn ordinary_edits_arent_taken_for_a_sort() {
             }),
         ),
         (
+            "two lines' descriptions swapped",
+            Box::new(|book| {
+                set(
+                    book,
+                    ids[0],
+                    "Description",
+                    text(&detail(&b, ids[1]).description),
+                );
+                set(
+                    book,
+                    ids[1],
+                    "Description",
+                    text(&detail(&b, ids[0]).description),
+                );
+            }),
+        ),
+        (
+            "Amounts of 1, 1, 2 and 2 turned round, in four accounts",
+            Box::new(|book| {
+                for (i, id) in ones_and_twos.iter().enumerate() {
+                    let v = ["2", "2", "1", "1"][i];
+                    set(book, *id, "Amount", num(v));
+                    set(book, *id, "Amount Formula", num(v));
+                }
+            }),
+        ),
+        (
             "a unit changed on some and changed back on others",
             Box::new(|book| {
                 for (i, id) in ids.iter().enumerate() {
@@ -1106,5 +1146,41 @@ fn ordinary_edits_arent_taken_for_a_sort() {
         let r = the_review(&b, &book);
         assert!(!r.changes.is_empty(), "{what}");
         assert!(!r.reshuffled, "{what}: {:?}", r.changes);
+    }
+}
+
+/// `n` changed lines of one account, whose Rates (and Xs too, with `two`) are
+/// each the line before's, the first's being `first`'s.
+fn chain(n: usize, two: bool, first: usize) -> Vec<Changed<'static>> {
+    let cell = |key: &str| CELLS.iter().position(|(k, _)| *k == key).unwrap();
+    let (rate, x) = (cell("rate"), cell("x"));
+    (0..n)
+        .map(|i| {
+            let from = if i == 0 { first } else { i - 1 };
+            let mut was: [String; CELLS.len()] = Default::default();
+            let mut will: [Option<String>; CELLS.len()] = Default::default();
+            (was[rate], will[rate]) = (format!("{i}"), Some(format!("{from}")));
+            if two {
+                (was[x], will[x]) = (format!("{i}.5"), Some(format!("{from}.5")));
+            }
+            Changed {
+                id: i as RowId + 1,
+                account: "10-01",
+                was,
+                will,
+            }
+        })
+        .collect()
+}
+
+/// A column shifted down a row is a chain as long as the sheet, with one line
+/// to drop from each end at a time. Comparing every pair again for each would
+/// take these hours: that they finish is the test.
+#[test]
+fn a_long_chain_comes_to_its_end() {
+    for (n, two) in [(20_000, false), (1_000, true)] {
+        assert!(reshuffled(&chain(n, two, usize::MAX)).is_empty(), "{n}");
+        // The first takes the last's: a ring.
+        assert_eq!(reshuffled(&chain(n, two, n - 1)).len(), n);
     }
 }
