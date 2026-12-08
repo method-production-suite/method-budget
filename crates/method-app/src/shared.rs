@@ -39,8 +39,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use method_core::log::{
-    ActorId, ChangeId, Field, Hint, Ids, Kind, LogError, Projection, Review, Role, Signer, Stamp,
-    Uid, Value,
+    ActorId, ChangeId, Field, Hint, Ids, Kind, LogError, Projection, PublicKey, Review, Role,
+    Signer, Stamp, Uid, Value,
 };
 use method_core::{Budget, RowId};
 use method_format::log::{self as flog, AccessRequest, LoadReport, Presence, Scan, Shared};
@@ -660,6 +660,9 @@ pub struct SharedDoc {
     /// Where this computer remembers owner keys (`None`: nowhere, so none
     /// is remembered; docs/research/owner-key.md, part 2).
     owner_keys: Option<PathBuf>,
+    /// The owner's key an invite link named, checked while the budget is
+    /// open and not kept yet (decisions.md, entry 105).
+    link_key: Option<PublicKey>,
     /// This person's access request, written into the heartbeat while it
     /// waits.
     request: Option<AccessRequest>,
@@ -814,9 +817,25 @@ impl SharedDoc {
         actor: ActorId,
         me: Person,
     ) -> Result<(SharedDoc, LoadReport), String> {
-        let (shared, report) = flog::open(path, actor, Ids::from_os()).map_err(|e| e.0)?;
+        SharedDoc::open_from_link(path, actor, me, None)
+    }
+
+    /// [`SharedDoc::open`], for someone joining from a link that names the
+    /// owner's key.
+    pub fn open_from_link(
+        path: &Path,
+        actor: ActorId,
+        me: Person,
+        link: Option<PublicKey>,
+    ) -> Result<(SharedDoc, LoadReport), String> {
+        let keys = flog::owner_keys_dir();
+        let (shared, report) =
+            flog::open_from_link(path, actor, Ids::from_os(), keys.as_deref(), link)
+                .map_err(|e| e.0)?;
+        let kept = keys.and_then(|d| flog::remembered_owner_key(&d, &shared.info));
         let keeper = shared.info.genesis.actor == actor;
         let mut doc = SharedDoc::wrap(shared, me, keeper);
+        doc.link_key = link.filter(|_| kept.is_none() && !keeper);
         doc.written_seq = doc.shared.dir.highest_written(actor);
         doc.waiting = report.pending;
         // The file as the keeper last wrote it: unchanged means no outside
@@ -867,6 +886,7 @@ impl SharedDoc {
             signer: None,
             replaced: None,
             owner_keys: None,
+            link_key: None,
             request: None,
             declined_dir: None,
             declined: BTreeSet::new(),
@@ -1057,6 +1077,9 @@ pub fn refused_why(reason: &str) -> String {
     if reason == method_core::log::FORK_WAITING {
         return tr("shared.refused.fork_waiting");
     }
+    if reason.starts_with(refused::CHAIN) {
+        return tr("shared.refused.chain");
+    }
     if let Some(r) = reason.strip_prefix(refused::NOT_ALLOWED) {
         return tr_with("shared.refused.not_allowed", &[("why", r)]);
     }
@@ -1147,6 +1170,7 @@ mod tests {
         assert!(refused_why("not allowed: this person reads only").contains("role"));
         assert!(refused_why(method_core::log::FORK_REPLACED).contains("taken in instead"));
         assert!(refused_why(&format!("{}x", refused::FORK)).starts_with("Two different changes"));
+        assert!(refused_why(&format!("{}x", refused::CHAIN)).contains("linked"));
         for text in [sig(why::MISMATCH), sig(why::NO_KEY), sig(why::CANT_CHECK)] {
             assert!(!text.contains('\u{2014}') && !text.contains('!'), "{text}");
         }

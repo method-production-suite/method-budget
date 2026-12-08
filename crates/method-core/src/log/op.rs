@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::access::Role;
+use super::chain::Chain;
 use super::clock::{ChangeId, Frontier, Stamp};
 use super::ids::{ActorId, Uid};
 use super::seq::{Node, PosId};
@@ -944,6 +945,9 @@ pub struct Change {
     /// What the person did: "Edit rate on 21-01 line 3".
     pub label: String,
     pub ops: Vec<Op>,
+    /// The changes it follows, by hash (decisions.md, entry 104): none for
+    /// an unsigned change or one from before the chain.
+    pub chain: Option<Chain>,
     /// The author's signature over everything above, or none.
     pub sig: Option<Signature>,
 }

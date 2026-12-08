@@ -45,6 +45,7 @@
 //! a granter is online, it can't. Expiry alone is the claim's own clock.
 
 use super::access::{self, Bounds};
+use super::chain::{Chains, ChangeHash, Seen};
 use super::clock::{ChangeId, Frontier};
 use super::ids::{ActorId, Uid};
 use super::op::Change;
@@ -86,12 +87,12 @@ pub struct ClaimBound {
     pub deps: Frontier,
 }
 
-/// A cancel applied: claims of its invite outside `deps` are refused.
+/// A cancel applied: claims of its invite it hadn't seen are refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CancelBound {
     pub id: ChangeId,
     pub invite: Uid,
-    pub deps: Frontier,
+    pub seen: Seen,
 }
 
 /// Whether claim `a` wins over claim `b` of the same invite: `b` saw `a`,
@@ -110,7 +111,13 @@ fn wins(a: &ClaimBound, b: &ClaimBound) -> bool {
 /// never have seen: a cancel or a removal of the inviter it falls after, or
 /// another claim that wins the invite. `None` when nothing in `bounds`
 /// stands against it (or it holds no claim).
-pub fn cut(state: &State, bounds: &Bounds, change: &Change) -> Option<&'static str> {
+pub fn cut(
+    state: &State,
+    chains: &Chains,
+    bounds: &Bounds,
+    change: &Change,
+    hash: Option<ChangeHash>,
+) -> Option<&'static str> {
     let (invite, _) = change.claim()?;
     let me = ClaimBound {
         id: change.id(),
@@ -121,7 +128,7 @@ pub fn cut(state: &State, bounds: &Bounds, change: &Change) -> Option<&'static s
     if bounds
         .cancels
         .iter()
-        .any(|c| c.invite == invite && !c.deps.includes(me.id))
+        .any(|c| c.invite == invite && !c.seen.saw(chains, change, hash))
     {
         return Some(why::CANCELLED);
     }
@@ -129,11 +136,9 @@ pub fn cut(state: &State, bounds: &Bounds, change: &Change) -> Option<&'static s
         let inviter = access::person_at(state, rec.by, &rec.deps);
         // A removal the invite was made after doesn't count: the inviter
         // was given a role again before inviting.
-        if bounds
-            .removals
-            .iter()
-            .any(|r| r.person == inviter && !rec.deps.includes(r.id) && !r.deps.includes(me.id))
-        {
+        if bounds.removals.iter().any(|r| {
+            r.person == inviter && !rec.deps.includes(r.id) && !r.seen.saw(chains, change, hash)
+        }) {
             return Some(why::CANCELLED);
         }
     }
@@ -152,8 +157,10 @@ pub fn cut(state: &State, bounds: &Bounds, change: &Change) -> Option<&'static s
 /// to check with, so the claim is refused).
 pub fn judge(
     state: &State,
+    chains: &Chains,
     bounds: &Bounds,
     change: &Change,
+    hash: Option<ChangeHash>,
     verifier: Option<&dyn super::Verifier>,
 ) -> Result<(), &'static str> {
     let Some((invite, proof)) = change.claim() else {
@@ -187,7 +194,7 @@ pub fn judge(
     if !access::may_give(&granter, &target, &rec.role) {
         return Err(why::NOT_ALLOWED);
     }
-    if let Some(w) = cut(state, bounds, change) {
+    if let Some(w) = cut(state, chains, bounds, change, hash) {
         return Err(w);
     }
     Ok(())

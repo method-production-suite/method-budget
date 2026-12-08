@@ -4,7 +4,7 @@
 //! nothing is sent anywhere by the app, and nothing on the network reads it:
 //!
 //! ```text
-//! methodbudget:join?v=1&b=<budget id>&i=<invite id>&s=<secret>&f=<file name>
+//! methodbudget:join?v=1&b=<budget id>&i=<invite id>&s=<secret>&o=<owner's key>&f=<file name>
 //! ```
 //!
 //! - `v`: the link's version, 1. A newer one is refused in words.
@@ -13,6 +13,10 @@
 //! - `i`: the invite's id (32 hex characters, as the log writes it).
 //! - `s`: the invite's 32-byte secret, base64url without padding (43
 //!   characters). Only the link has it.
+//! - `o`: the owner's public key (64 hex characters), as the inviter's
+//!   computer remembers it, so the person joining is told when the budget
+//!   they have is signed by someone else as its owner (decisions.md, entry
+//!   105). Left out by 0.10.0 and older, which skip it when reading too.
 //! - `f`: the budget's file name, percent-encoded, so the person knows which
 //!   `.mthd` to pick in their copy of the shared folder.
 //!
@@ -20,7 +24,7 @@
 //! (the first `methodbudget:` word in the text), and `methodbudget://join?…`
 //! too, so the later clickable links read the same.
 
-use method_core::log::Uid;
+use method_core::log::{PublicKey, Uid};
 
 /// What a link starts with.
 pub const SCHEME: &str = "methodbudget:";
@@ -33,6 +37,8 @@ pub struct InviteLink {
     pub budget: String,
     pub invite: Uid,
     pub secret: [u8; 32],
+    /// The owner's key, when the link names it.
+    pub owner: Option<PublicKey>,
     pub file: String,
 }
 
@@ -42,6 +48,7 @@ impl std::fmt::Debug for InviteLink {
         f.debug_struct("InviteLink")
             .field("budget", &self.budget)
             .field("invite", &self.invite)
+            .field("owner", &self.owner)
             .field("file", &self.file)
             .finish()
     }
@@ -58,8 +65,12 @@ pub const NEWER: &str = "This invite link was made by a newer version of Method 
 impl InviteLink {
     /// The link's text.
     pub fn to_text(&self) -> String {
+        let owner = self
+            .owner
+            .map(|k| format!("&o={}", k.hex()))
+            .unwrap_or_default();
         format!(
-            "{SCHEME}join?v={LINK_VERSION}&b={}&i={}&s={}&f={}",
+            "{SCHEME}join?v={LINK_VERSION}&b={}&i={}&s={}{owner}&f={}",
             self.budget,
             self.invite.hex(),
             base64url(&self.secret),
@@ -83,7 +94,7 @@ impl InviteLink {
             .or_else(|| rest.strip_prefix("join/?"))
             .ok_or(NOT_A_LINK)?;
         let mut v = None;
-        let (mut b, mut i, mut s, mut f) = (None, None, None, None);
+        let (mut b, mut i, mut s, mut o, mut f) = (None, None, None, None, None);
         for pair in query.split('&') {
             let Some((k, val)) = pair.split_once('=') else {
                 continue;
@@ -93,6 +104,7 @@ impl InviteLink {
                 "b" => b = Some(val.to_ascii_lowercase()),
                 "i" => i = Some(val.to_string()),
                 "s" => s = Some(val.to_string()),
+                "o" => o = Some(PublicKey::parse(val)),
                 "f" => f = percent_decode(val),
                 _ => {}
             }
@@ -110,6 +122,11 @@ impl InviteLink {
             .and_then(|s| unbase64url(&s))
             .and_then(|b| <[u8; 32]>::try_from(b).ok())
             .ok_or(INCOMPLETE)?;
+        let owner = match o {
+            None => None,
+            // A key that can't be read is never taken for no key.
+            Some(key) => Some(key.ok_or(INCOMPLETE)?),
+        };
         let file = f.filter(|f| !f.trim().is_empty()).ok_or(INCOMPLETE)?;
         // A file name, never a path.
         if file.contains('/') || file.contains('\\') || file == "." || file == ".." {
@@ -119,6 +136,7 @@ impl InviteLink {
             budget,
             invite,
             secret,
+            owner,
             file,
         })
     }
@@ -205,6 +223,7 @@ mod tests {
             budget: "ab".repeat(32),
             invite: Uid(0x0123_4567_89ab_cdef_0011_2233_4455_6677),
             secret: core::array::from_fn(|i| (i * 7 + 3) as u8),
+            owner: Some(PublicKey([0xc4; 32])),
             file: "Feature Film (v2) é.mthd".into(),
         }
     }
@@ -222,6 +241,24 @@ mod tests {
         assert_eq!(InviteLink::parse(&deep).unwrap(), l);
         // The secret never shows in Debug.
         assert!(!format!("{l:?}").contains(&base64url(&l.secret)));
+    }
+
+    #[test]
+    fn a_link_names_the_owners_key_or_none() {
+        let mut l = link();
+        let text = l.to_text();
+        let owner = format!("&o={}", "c4".repeat(32));
+        assert!(text.contains(&owner), "{text}");
+        // As 0.10.0 and older write it, and as they read this one.
+        l.owner = None;
+        let old = l.to_text();
+        assert_eq!(old, text.replace(&owner, ""));
+        assert_eq!(InviteLink::parse(&old).unwrap(), l);
+        // A key cut short or altered is said, never skipped.
+        for bad in ["", "c4", "zz"] {
+            let t = text.replace(&owner, &format!("&o={bad}"));
+            assert_eq!(InviteLink::parse(&t).unwrap_err(), INCOMPLETE, "{bad}");
+        }
     }
 
     #[test]

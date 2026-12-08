@@ -362,9 +362,14 @@ impl SharedDoc {
     pub fn reopen(&mut self) -> Result<Budget, String> {
         let actor = self.actor();
         let path = self.shared.path.clone();
-        let (shared, report) =
-            flog::open_in(&path, actor, Ids::from_os(), self.owner_keys.as_deref())
-                .map_err(|e| e.0)?;
+        let (shared, report) = flog::open_from_link(
+            &path,
+            actor,
+            Ids::from_os(),
+            self.owner_keys.as_deref(),
+            self.link_key,
+        )
+        .map_err(|e| e.0)?;
         self.keeper = shared.info.genesis.actor == actor;
         self.adopt_log(shared);
         self.waiting = report.pending;
@@ -390,6 +395,7 @@ impl SharedDoc {
             .ok_or_else(|| tr("shared.nowhere_to_remember"))?;
         flog::trust_owner_key(&dir, &self.shared.path, &self.shared.info, key, &iso_now())
             .map_err(|e| e.0)?;
+        self.link_key = None;
         self.reopen()
     }
 

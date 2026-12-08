@@ -53,6 +53,14 @@ pub trait SessionFiles {
         actor: method_core::log::ActorId,
         me: crate::shared::Person,
     ) -> Result<method_format::log::LoadReport, String>;
+    /// [`SessionFiles::join_shared`], for someone joining from a link that
+    /// names the owner's key (decisions.md, entry 105).
+    fn join_shared_from_link(
+        &mut self,
+        actor: method_core::log::ActorId,
+        me: crate::shared::Person,
+        link: Option<method_core::log::PublicKey>,
+    ) -> Result<method_format::log::LoadReport, String>;
     /// One pass of the sharing timer (src/shared_app.rs): what arrived
     /// from other people, for the page.
     fn share_tick(&mut self, now: Instant) -> Option<crate::shared::TickOut>;
@@ -170,11 +178,20 @@ impl SessionFiles for Session {
         actor: method_core::log::ActorId,
         me: crate::shared::Person,
     ) -> Result<method_format::log::LoadReport, String> {
+        self.join_shared_from_link(actor, me, None)
+    }
+
+    fn join_shared_from_link(
+        &mut self,
+        actor: method_core::log::ActorId,
+        me: crate::shared::Person,
+        link: Option<method_core::log::PublicKey>,
+    ) -> Result<method_format::log::LoadReport, String> {
         if self.is_shared() {
             return Err(crate::i18n::tr("sharing.already_shared"));
         }
         let path = self.path().ok_or("This budget has no file.")?.to_path_buf();
-        let (doc, report) = SharedDoc::open(&path, actor, me)?;
+        let (doc, report) = SharedDoc::open_from_link(&path, actor, me, link)?;
         let merged = doc.budget().clone();
         self.attach_shared(Box::new(doc), Some(merged));
         Ok(report)
