@@ -192,6 +192,10 @@ const COMMANDS: &[&str] = &[
     "sheet_import_pick",
     "sheet_import_preview",
     "sheet_import",
+    // Update lines from an edited export (src/sheet_import.rs)
+    "sheet_update_review",
+    "sheet_update_totals",
+    "sheet_update",
     // Charts of accounts: import, apply, bundled templates (src/coa_import.rs)
     "coa_import_pick",
     "coa_import_preview",

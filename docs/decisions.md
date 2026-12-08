@@ -5792,3 +5792,29 @@ there was refused before anything was fetched, so nobody heard of a release.
   says the button was pressed.
 - **The suite's code does the work**: `Updater::announcing` in method-update (method-libs 02d8dac),
   the same in every app. On a Mac it changes nothing.
+
+## 109. An edited export updates the lines it came from (2026-12-07)
+
+A budget exported to a spreadsheet, edited there and imported used to come back only as new lines (decision 107
+stops that from happening unasked). Now Import Spreadsheet on an export of the budget in front lists what differs and
+changes what is ticked.
+
+- **By Row ID only.** A row never finds its line by account or description.
+- **The Line Check says whether a line is as it was exported.** It is a code made from the line, in the last column of
+  the .xlsx Detail sheet (and of Globals). If the budget's line still gives it, the sheet's edits start ticked; if not,
+  they are listed unticked, as is everything from a CSV or an older export, which have no codes. CSV and
+  tab-delimited files keep their columns, since other programs read them by position. The budget file is unchanged.
+- **Unticked means unchanged.** Applying names each change with the value it replaces; if the budget has moved on since
+  the review, nothing is applied. It is one undo step.
+- **Not ticked unasked**: a number in place of a formula, and a blank cell (which may be a formula the spreadsheet never
+  worked out). **Can't be ticked**: a formula and a value that were both changed and disagree, what isn't a number, a
+  name the budget doesn't have, a spreadsheet's error.
+- **Numbers are compared to 15 digits**, which is all a spreadsheet keeps, so saving the file there changes nothing.
+- **Read**: description, amount, X, rate, 4X, their units, currency, fringes, groups, set, location, and globals.
+  Totals, notes, accounts, row kinds and fringe ranges aren't; an edit to one is listed as not applied.
+- **Later**: adding rows with no Row ID, deleting lines missing from the sheet, choosing between two rows with one Row
+  ID (all listed, and left alone, today), and marking the lines a person's role doesn't let them change (today the
+  whole update is refused).
+- **The readers stay our own** (roadmap 3.23, compared 2026-12-07). calamine 0.40.0 (MIT, maintained) brings ten direct
+  dependencies and hands numbers over as floats; ours keep them as the file wrote them, which is what lets a sheet be
+  compared with the budget exactly. The csv crate doesn't find a file's encoding or delimiter. craft-xlsx has no releases.

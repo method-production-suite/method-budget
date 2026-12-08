@@ -276,6 +276,9 @@ pub const COMMANDS: &[&str] = &[
     "sheet_import_pick",
     "sheet_import_preview",
     "sheet_import",
+    "sheet_update_review",
+    "sheet_update_totals",
+    "sheet_update",
     // Import chart of accounts
     "coa_import_pick",
     "coa_import_preview",

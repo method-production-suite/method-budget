@@ -57,8 +57,16 @@ pub fn write(sheet: &Sheet, delimiter: Delimiter, bom: bool) -> Vec<u8> {
 /// A cell's text before quoting.
 fn field_text(cell: &Cell) -> String {
     match cell {
-        Cell::Empty => String::new(),
         Cell::Text(s) => neutralize(s),
+        cell => raw_text(cell),
+    }
+}
+
+/// A cell's value as text, exactly.
+pub fn raw_text(cell: &Cell) -> String {
+    match cell {
+        Cell::Empty => String::new(),
+        Cell::Text(s) => s.clone(),
         Cell::Money(c) => money_text(*c),
         Cell::Number(d) => d.to_string(),
         Cell::Int(n) => n.to_string(),

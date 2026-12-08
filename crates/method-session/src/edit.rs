@@ -343,7 +343,7 @@ pub fn apply_field(d: &mut Detail, field: Field, value: &str) -> EditResult {
 /// Refuses a formula typed into Amt, X, Rate or 4X that divides by zero or
 /// uses a global that refers back to itself (decisions.md, entry 60), and a
 /// unit, currency, set or location the budget doesn't have (blank clears).
-fn check_entry(b: &Budget, field: Field, value: &str) -> EditResult {
+pub(crate) fn check_entry(b: &Budget, field: Field, value: &str) -> EditResult {
     let name = value.trim();
     let known = match field {
         Field::Unit | Field::Unit2 | Field::Unit3 | Field::Unit4 => {

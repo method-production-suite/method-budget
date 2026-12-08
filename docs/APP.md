@@ -2626,10 +2626,9 @@ spec (a preset's fields) or the older `"topsheet"`, `"detail"` or `"both"`.
 **Working on a budget in other programs.** A budget goes out as a spreadsheet, CSV files or
 JSON, all under **File > Export Spreadsheet, CSV or JSON**. JSON comes back whole: a `.mthd` file is
 itself JSON ([FORMAT.md](FORMAT.md)), so another program can read and change one, and File >
-Open opens it, named `.mthd` or `.json`. A spreadsheet doesn't yet: File > Import Spreadsheet… adds
-its rows as new lines, so a budget's own export brought back into it would count every line
-twice, and the dialog warns of it. To bring changes back from a spreadsheet, import into a new
-tab (the dialog's **a new budget tab**).
+Open opens it, named `.mthd` or `.json`. A spreadsheet's changes come back with File > Import Spreadsheet…: on an
+edited export of the budget in front, it lists what differs and changes what you tick, adding no lines. The .xlsx is
+the one to edit: its Line Check column says which lines are as they were exported, so their edits start ticked.
 
 **File > Export Spreadsheet, CSV or JSON** has these items, each asking where to save with a native Save dialog
 (in the budget's folder, named after its file or, untitled, its title):
@@ -2733,13 +2732,18 @@ changes:
   in with what each comes to; skipped rows and rows with something left out (each with its
   row number and why), new accounts and categories, and setup items added or left off are
   listed below. Import is disabled while nothing would be imported.
-- **A sheet that is in the budget already.** An import only adds lines; it never changes the
+- **A sheet that is in the budget already.** This import only adds lines; it never changes the
   ones here. So a budget's own export brought back, or a sheet imported twice, would count
   every line twice. When at least half of a sheet's lines are in the budget already (the same description in the
   same account, or the Row ID an export gave them where descriptions or totals bear the IDs out, on lines that come to something), the dialog
   says how many and what the grand total would become, and Import stays off until **Add them
   again** is ticked. It goes by the lines, not the file, so an older version's export, or one
   saved again by another program, is known too. (The check against the sheet's totals can't tell: a line added twice matches the sheet both times.)
+- **An export of this budget, edited.** A sheet with this budget's Row IDs opens **Update from spreadsheet** instead
+  (js/sheetupdate.js; decisions.md, entry 109): every cell that differs, with the budget's value, the sheet's and what it
+  does to the grand total, each with a box. Update changes the ticked ones as one undo step; unticked
+  cells stay. Rows that match no line, and edits to what isn't read, are listed. **Add Every Row as New Lines…** goes to the
+  ordinary import.
 - **Check against the sheet's totals.** With a line total column mapped, each imported
   line's total (base currency, after import, as the budget calculates it; a subtotal row's
   running total) is compared with the sheet's: how many lines were compared, how many
@@ -2787,6 +2791,9 @@ the same line totals and grand total (tested).
 | `sheet_import_pick` | none (shows the Open dialog) | `{token, file, kind, sheets: [{name, hidden, rows, columns, truncated}], sheet, fields}`, or `null` when cancelled; `file` is the name only |
 | `sheet_import_preview` | `token`, `request` (`{sheet, header_row, mapping: {field: column}, detect_header, guess, create_accounts, create_setup, default_account, target}`, `target` `"new"` for a new tab) | the preview: `{header_row, signature, mapping, columns, raw, lines, line_count, skipped, skipped_count, warnings, warning_count, headings, new_categories, new_accounts, matched_accounts, added, dropped, notes, reconciliation, grand_total_before, grand_total_after, calc_error, truncated}`; changes nothing |
 | `sheet_import` | `token`, `request` | `{view, message}`: into the budget as one undo step, or a new tab in front |
+| `sheet_update_review` | `token` | `{rows, foreign, checked, changes: [{id, sheet_row, account, what, field, before, after, ticked, why, problem, effect}], skipped, skipped_count, missing, total}`, or `null` when the file isn't an export of this budget |
+| `sheet_update_totals` | `token`, `picks` (`[{id, before, after}]`, the ticked changes as shown) | `{before, after}`: the grand total now, and with them |
+| `sheet_update` | `token`, `picks` | `{view, message}`: all of them as one undo step, or none |
 
 ### Importing a budget export
 

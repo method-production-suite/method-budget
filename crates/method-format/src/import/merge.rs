@@ -972,7 +972,7 @@ fn repeats(
 
 /// A Row ID as an export wrote it, or as another program saved it again
 /// (`12`, `12.0`, `"12"`).
-fn row_id(v: &Value) -> Option<RowId> {
+pub fn row_id(v: &Value) -> Option<RowId> {
     let s = v.text().trim();
     let whole = match s.split_once('.') {
         Some((whole, zeros)) if zeros.bytes().all(|b| b == b'0') => whole,

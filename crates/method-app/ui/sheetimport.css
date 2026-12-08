@@ -275,3 +275,15 @@
 .si-again-then {
   margin: 4px 0 8px;
 }
+
+/* Updating the lines an edited export came from (js/sheetupdate.js). */
+.modal.su-dialog {
+  width: 1040px;
+}
+
+.su-table .su-value,
+.su-table .su-why {
+  max-width: 200px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

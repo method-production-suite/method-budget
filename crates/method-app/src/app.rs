@@ -1439,6 +1439,9 @@ pub fn run() {
             crate::sheet_import::sheet_import_pick,
             crate::sheet_import::sheet_import_preview,
             crate::sheet_import::sheet_import,
+            crate::sheet_import::sheet_update_review,
+            crate::sheet_import::sheet_update_totals,
+            crate::sheet_import::sheet_update,
             // Charts of accounts: import, apply, bundled templates
             // (src/coa_import.rs)
             crate::coa_import::coa_import_pick,

@@ -816,6 +816,54 @@ async function main() {
       console.log(`web-smoke: a sheet that is in the budget already says so (${lines.length} lines), and isn't added unasked`);
     }
 
+    // 4y2. An export brought back with a rate changed (decisions.md, entry
+    // 109): the change is listed; unticked it can't be applied; ticked, it
+    // moves the total by what the review said, and no line is added.
+    {
+      const own = JSON.parse(readFileSync(SAMPLE, 'utf8')).budget;
+      const lines = own.topsheet
+        .flatMap((r) => r.accounts || [])
+        .flatMap((a) => a.details.map((d) => [a.code, d.description, d.rate, d.id, d.amount]))
+        .filter(([, what, rate, , amount]) => what && /^[\d.]+$/.test(amount) && /^[\d.]+$/.test(rate) && Number(amount) > 0);
+      const rows = lines.map(([code, what, rate, id], i) => [code, what, i === 0 ? Number(rate) + 1000 : rate, id]);
+      const csv = [['Account', 'Description', 'Rate', 'Row ID'], ...rows].map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+      await evaluate(`(async () => {
+        const m = await import('./js/sheetimport.js');
+        const invoke = (cmd, args) => window.__METHOD_WEB__.invoke('main', cmd, args);
+        window.__back = { said: '', view: null };
+        const asked = (cmd, args) => invoke(cmd, cmd === 'sheet_import_pick' ? { file: { name: 'back.csv', bytes: ${JSON.stringify(Buffer.from(csv).toString('base64'))} } } : args);
+        await m.importSpreadsheet({ invoke: asked, apply(v) { window.__back.view = v; }, toast(x) { window.__back.said = String(x); }, focus() {}, account: () => '' });
+      })()`);
+      const SEEN = `(() => {
+        const d = document.querySelector('.su-dialog');
+        const boxes = d ? [...d.querySelectorAll('tbody input')] : [];
+        const ok = d && d.querySelector('.modal-actions .btn-primary');
+        return d && { boxes: boxes.length, ticked: boxes.filter((b) => b.checked).length, off: ok.disabled, ok: ok.textContent, text: d.innerText, focus: document.activeElement.textContent, wide: d.scrollWidth <= d.clientWidth + 1 };
+      })()`;
+      const seen = await until('the review of an edited export', `(() => { const s = ${SEEN}; return s && s.text.includes('Grand total:') ? s : null; })()`, 10_000);
+      if (seen.boxes !== 1 || seen.ticked !== 0 || !seen.off || seen.focus !== 'Cancel' || !seen.wide) fail(`the review of an edited export: ${JSON.stringify(seen)}`);
+      await evaluate(`document.querySelector('.su-dialog tbody input').click()`);
+      const on = await until('the ticked change', `(() => { const s = ${SEEN}; return s && !s.off ? s : null; })()`, 10_000);
+      if (on.ok !== 'Update 1 Cell') fail(`the button says "${on.ok}"`);
+      const [, was, will] = on.text.match(/Grand total: (\S+) now, (\S+) with/) || [];
+      if (!was || was === will) fail(`the totals: ${on.text}`);
+      await evaluate(`document.querySelector('.su-dialog .modal-actions .btn-primary').click()`);
+      await until('the update', `window.__back.view && !document.querySelector('.su-dialog')`, 10_000);
+      const done = await evaluate(`(async () => {
+        const invoke = (cmd, args) => window.__METHOD_WEB__.invoke('main', cmd, args);
+        const p = await invoke('sheet_import_pick', { file: { name: 'back.csv', bytes: ${JSON.stringify(Buffer.from(csv).toString('base64'))} } });
+        const r = await invoke('sheet_update_review', { token: p.token });
+        const out = { said: window.__back.said, changes: r.changes.length, rows: r.rows + r.missing, total: r.total };
+        await invoke('undo', {});
+        out.undone = (await invoke('sheet_update_review', { token: p.token })).total;
+        return out;
+      })()`);
+      const all = own.topsheet.flatMap((r) => r.accounts || []).reduce((n, a) => n + a.details.length, 0);
+      const dollars = (c) => (c / 100).toLocaleString('en-US', { minimumFractionDigits: 2 });
+      if (!done.said.startsWith('Updated 1 cell') || done.changes !== 0 || done.rows !== all || dollars(done.total) !== will || dollars(done.undone) !== was) fail(`the update: ${JSON.stringify(done)}, not ${was} to ${will} with ${all} lines`);
+      console.log(`web-smoke: an edited export updates its line (${was} to ${will}), adding none`);
+    }
+
     // 4y. A question from Rust before a save replaces a file (ask.js): Cancel
     // has the focus, so Enter cancels; it sits on top of an open dialog; and
     // it is answered while the save that asked holds the command queue.
