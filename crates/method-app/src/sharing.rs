@@ -74,7 +74,7 @@ pub async fn share_copy_save<R: Runtime>(
     if let Some(dir) = dir {
         dialog = dialog.set_directory(dir);
     }
-    let Some(picked) = dialog.blocking_save_file() else {
+    let Some(picked) = crate::filewin::save(&window, dialog) else {
         return Ok(None);
     };
     let picked = picked.into_path().map_err(|e| e.to_string())?;

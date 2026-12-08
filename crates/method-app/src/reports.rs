@@ -93,14 +93,14 @@ mod platform {
         title: String,
     ) -> Result<PrintOutcome, String> {
         let path = if pdf {
-            let picked = window
+            let dialog = window
                 .dialog()
                 .file()
                 .set_title(crate::i18n::tr("dialog.save_report_as_pdf"))
                 .add_filter(crate::i18n::tr("dialog.filter_pdf"), &["pdf"])
                 .set_file_name(pdf_file_name(&title))
-                .set_parent(&window)
-                .blocking_save_file();
+                .set_parent(&window);
+            let picked = crate::filewin::save(&window, dialog);
             let Some(picked) = picked else {
                 return Ok(PrintOutcome {
                     supported: true,

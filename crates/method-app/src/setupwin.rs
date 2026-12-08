@@ -76,6 +76,8 @@ pub async fn setup_window<R: Runtime>(
     show: bool,
     geometry: Option<Geometry>,
 ) -> Result<bool, String> {
+    // A question waiting in a hidden window is cancelled (src/ask.rs).
+    app.state::<crate::ask::Waiting>().set_hidden(SETUP, !show);
     if let Some(w) = app.get_webview_window(SETUP) {
         let shown = if show {
             w.show()

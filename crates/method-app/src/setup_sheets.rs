@@ -68,7 +68,7 @@ pub async fn setup_sheet_export<R: Runtime>(
     if let Some(dir) = dir {
         dialog = dialog.set_directory(dir);
     }
-    let Some(picked) = dialog.blocking_save_file() else {
+    let Some(picked) = crate::filewin::save(&window, dialog) else {
         return Ok(SheetExported::default());
     };
     let picked = picked.into_path().map_err(|e| e.to_string())?;
@@ -107,7 +107,7 @@ pub async fn setup_sheet_pick<R: Runtime>(
     if let Some(dir) = start {
         dialog = dialog.set_directory(dir);
     }
-    let Some(file) = dialog.blocking_pick_file() else {
+    let Some(file) = crate::filewin::pick_file(&window, dialog) else {
         return Ok(None);
     };
     let path = file.into_path().map_err(|e| e.to_string())?;

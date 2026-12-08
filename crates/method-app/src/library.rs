@@ -345,13 +345,12 @@ pub async fn library_create<R: Runtime>(
     doc: Option<DocId>,
 ) -> Result<Option<LibraryDone>, String> {
     let base = state.lock_doc(doc)?.budget().base_currency.clone();
-    let Some(picked) = window
+    let dialog = window
         .dialog()
         .file()
         .set_title(crate::i18n::tr("dialog.choose_a_folder_for_your_library"))
-        .set_parent(&window)
-        .blocking_pick_folder()
-    else {
+        .set_parent(&window);
+    let Some(picked) = crate::filewin::pick_folder(&window, dialog) else {
         return Ok(None);
     };
     let dir = picked.into_path().map_err(|e| e.to_string())?;

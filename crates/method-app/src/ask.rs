@@ -15,7 +15,7 @@
 //! A test below fails if a system dialog is shown from anywhere else. (The
 //! page's own questions all go through ui/js/modal.js; the same test.)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -28,9 +28,11 @@ use tauri_plugin_dialog::{
 
 /// Sent to a window: a [`PageQuestion`] for it to ask.
 const QUESTION: &str = "question";
+/// Sent to a window: the id of a question nobody waits for any more.
+const QUESTION_OVER: &str = "question-over";
 /// How long a page has to say it is there.
 const HERE_WITHIN: Duration = Duration::from_secs(5);
-/// How often to see that the window being asked is still open.
+/// How often to see that the window being asked can still be seen.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// A question for a page (ui/js/ask.js).
@@ -52,6 +54,9 @@ struct Asked {
     /// By id: the window asked, and where its answer goes (`None`: the page
     /// is there).
     open: HashMap<u64, (String, Sender<Option<bool>>)>,
+    /// The windows the app has hidden. (Asking the system instead would count
+    /// a minimized window, and all of them once the app is hidden.)
+    hidden: HashSet<String>,
 }
 
 impl Waiting {
@@ -69,6 +74,20 @@ impl Waiting {
         (id, rx)
     }
 
+    /// The app hides the window `label`, or shows it.
+    pub fn set_hidden(&self, label: &str, hidden: bool) {
+        let mut a = self.lock();
+        if hidden {
+            a.hidden.insert(label.to_string());
+        } else {
+            a.hidden.remove(label);
+        }
+    }
+
+    fn is_hidden(&self, label: &str) -> bool {
+        self.lock().hidden.contains(label)
+    }
+
     /// What window `label` says to question `id`. False when it isn't one
     /// waiting for that window; an answer ends it.
     fn answer(&self, label: &str, id: u64, yes: Option<bool>) -> bool {
@@ -84,22 +103,25 @@ impl Waiting {
     }
 
     /// Waits for question `id`'s answer. `None` when the page never said it
-    /// was there; false once `still_open` says its window has gone.
+    /// was there; false once `in_sight` says its window is closed or hidden.
     fn wait(
         &self,
         id: u64,
         rx: &Receiver<Option<bool>>,
         (here_within, look_every): (Duration, Duration),
-        still_open: impl Fn() -> bool,
+        in_sight: impl Fn() -> bool,
     ) -> Option<bool> {
         let mut here = false;
         let answer = loop {
             match rx.recv_timeout(if here { look_every } else { here_within }) {
                 Ok(Some(yes)) => break Some(yes),
                 Ok(None) => here = true,
-                Err(RecvTimeoutError::Timeout) if here && still_open() => {}
-                Err(_) if here => break Some(false),
-                Err(_) => break None,
+                Err(RecvTimeoutError::Timeout) if in_sight() => {
+                    if !here {
+                        break None;
+                    }
+                }
+                Err(_) => break Some(false),
             }
         };
         self.lock().open.remove(&id);
@@ -172,9 +194,13 @@ pub fn replace<R: Runtime>(window: &WebviewWindow<R>, title: String, message: St
     let _ = window.unminimize();
     let _ = window.set_focus();
     let _ = app.emit_to(window.label(), QUESTION, question);
-    let answer = waiting.wait(id, &rx, (HERE_WITHIN, LOOK_EVERY), || {
-        app.get_webview_window(window.label()).is_some()
-    });
+    let in_sight =
+        || app.get_webview_window(window.label()).is_some() && !waiting.is_hidden(window.label());
+    let answer = waiting.wait(id, &rx, (HERE_WITHIN, LOOK_EVERY), in_sight);
+    if !in_sight() {
+        // Not still there, doing nothing, when the window is shown again.
+        let _ = app.emit_to(window.label(), QUESTION_OVER, id);
+    }
     answer.unwrap_or_else(|| system(window, title, message, action))
 }
 
@@ -316,6 +342,38 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_is_hidden_is_cancel() {
+        let w = Waiting::default();
+        w.set_hidden("tools", true);
+        let (id, rx) = w.add("tools");
+        assert!(w.answer("tools", id, None));
+        let answer = w.wait(id, &rx, SOON, || !w.is_hidden("tools"));
+        assert_eq!(answer, Some(false));
+        // Nor is a system dialog put up on one whose page says nothing.
+        let (id, rx) = w.add("tools");
+        let answer = w.wait(id, &rx, SOON, || !w.is_hidden("tools"));
+        assert_eq!(answer, Some(false));
+        // Shown again, it is asked as ever. The other windows always were.
+        w.set_hidden("tools", false);
+        assert!(!w.is_hidden("tools") && !w.is_hidden("main"));
+    }
+
+    /// Wherever a window is shown or hidden, [`Waiting`] hears of it.
+    #[test]
+    fn every_hidden_window_is_known() {
+        let hides = holding("src", "rs", &["w.hide()", ".hide();"]);
+        let says = holding("src", "rs", &["().set_hidden("]);
+        assert_eq!(
+            hides.iter().filter(|f| *f != "ask.rs").collect::<Vec<_>>(),
+            ["setupwin.rs", "tools.rs"]
+        );
+        assert_eq!(
+            says.iter().filter(|f| *f != "ask.rs").collect::<Vec<_>>(),
+            ["setupwin.rs", "tools.rs"]
+        );
+    }
+
+    #[test]
     fn a_page_that_is_not_there_is_asked_about_elsewhere() {
         let w = Waiting::default();
         let (id, rx) = w.add("main");
@@ -336,6 +394,7 @@ mod tests {
         }
         assert!(include_str!("../ui/js/boot.js").contains("listenForQuestions("));
         assert!(include_str!("../ui/js/ask.js").contains(&format!("'{QUESTION}'")));
+        assert!(include_str!("../ui/js/ask.js").contains(&format!("'{QUESTION_OVER}'")));
     }
 
     fn sources(dir: &Path, ext: &str, into: &mut Vec<PathBuf>) {
@@ -381,6 +440,24 @@ mod tests {
             "rfd::",
         ];
         assert_eq!(holding("src", "rs", &words), ["ask.rs"]);
+    }
+
+    /// Every Open and Save window is shown by filewin.rs, which sees to the
+    /// Edit menu.
+    #[test]
+    fn every_file_window_goes_through_filewin() {
+        let words = [
+            "blocking_pick_",
+            "blocking_save_",
+            ".pick_file",
+            ".pick_folder",
+            ".save_file(",
+        ];
+        assert_eq!(
+            holding("src", "rs", &words),
+            ["ask.rs", "filewin.rs"],
+            "(ask.rs: this test)"
+        );
     }
 
     /// The page's questions are all modal.js's, where Escape, a click outside

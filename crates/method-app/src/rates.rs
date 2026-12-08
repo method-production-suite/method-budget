@@ -133,7 +133,7 @@ pub async fn rate_import_pick<R: Runtime>(
     if let Some(dir) = start {
         dialog = dialog.set_directory(dir);
     }
-    let Some(file) = dialog.blocking_pick_file() else {
+    let Some(file) = crate::filewin::pick_file(&window, dialog) else {
         return Ok(None);
     };
     let path = file.into_path().map_err(|e| e.to_string())?;

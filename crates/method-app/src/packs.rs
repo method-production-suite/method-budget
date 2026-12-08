@@ -403,7 +403,7 @@ pub async fn pack_export<R: Runtime>(
             dialog = dialog.set_directory(dir);
         }
     }
-    let Some(picked) = dialog.blocking_save_file() else {
+    let Some(picked) = crate::filewin::save(&window, dialog) else {
         return Ok(None);
     };
     let picked = picked.into_path().map_err(|e| e.to_string())?;

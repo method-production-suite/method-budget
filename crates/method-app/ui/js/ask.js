@@ -8,18 +8,29 @@
 import { answerNow } from './api.js';
 import { questionDialog } from './modal.js';
 
+// The questions on screen, by id.
+const asking = new Map();
+
 /** Starts listening, as the window labelled `label`. */
 export function listenForQuestions(label) {
   const events = window.__TAURI__ && window.__TAURI__.event;
   if (!events || typeof events.listen !== 'function') return;
   events.listen('question', (e) => ask(e.payload), { target: label }).catch(() => {});
+  // Rust gave up on one: this window was hidden.
+  events.listen('question-over', (e) => asking.get(e.payload)?.abort(), { target: label }).catch(() => {});
 }
 
 async function ask(q) {
   if (!q || typeof q !== 'object') return;
   // Rust stops waiting for a page that doesn't say it is here, and asks in a
   // system dialog instead: then there is nothing left to ask.
-  if (!(await answerNow(q.id, null))) return;
-  const yes = await questionDialog({ title: q.title, message: q.message, confirmText: q.action });
+  const over = new AbortController();
+  asking.set(q.id, over);
+  if (!(await answerNow(q.id, null)) || over.signal.aborted) {
+    asking.delete(q.id);
+    return;
+  }
+  const yes = await questionDialog({ title: q.title, message: q.message, confirmText: q.action, signal: over.signal });
+  asking.delete(q.id);
   await answerNow(q.id, yes === true);
 }

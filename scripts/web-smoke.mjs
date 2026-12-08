@@ -874,6 +874,31 @@ async function main() {
       await evaluate(`window.__ask.restore()`);
       await press('Escape', 27);
       await until('the last dialog closed', `!document.querySelector('.modal-backdrop')`, 5_000);
+      // A dialog underneath that closes by itself leaves the question up and
+      // the page shut off; once that is answered too, the page is back. And a
+      // question Rust gave up on goes.
+      for (const how of ['form', 'custom', 'over']) {
+        await evaluate(`(async () => {
+          const m = await import('./js/modal.js');
+          const { el } = await import('./js/dom.js');
+          document.querySelector('[role=grid]').focus();
+          window.__had = document.activeElement;
+          if ('${how}' === 'custom') window.__shut = m.customDialog(() => el('div', { class: 'modal' }, el('button', { text: 'Fine' })));
+          else {
+            m.confirmDialog({ title: 'Closes by itself', message: '' });
+            const no = document.querySelector('.modal-actions .btn');
+            window.__shut = () => no.click();
+          }
+          const w = (window.__over = new AbortController());
+          window.__q = m.questionDialog({ title: 'Replace?', message: '', confirmText: 'Replace', signal: w.signal });
+          window.__shut();
+        })()`);
+        const during = await evaluate(`(async () => { const m = await import('./js/modal.js'); return [m.isModalOpen(), Boolean(${Q}), document.querySelectorAll('.modal-backdrop').length, Boolean(window.__had.closest('[inert]'))]; })()`);
+        if (JSON.stringify(during) !== '[true,true,1,true]') fail(`a ${how} closing under a question: ${JSON.stringify(during)}`);
+        await evaluate(how === 'over' ? `window.__over.abort()` : `${Q}.querySelector('.btn').click()`);
+        const after = await evaluate(`(async () => { const m = await import('./js/modal.js'); return [await window.__q, m.isModalOpen(), Boolean(window.__had.closest('[inert]')), document.activeElement === window.__had && window.__had !== document.body]; })()`);
+        if (JSON.stringify(after) !== '[false,false,false,true]') fail(`after a ${how} closed under a question: ${JSON.stringify(after)}`);
+      }
       console.log('web-smoke: a question before replacing a file starts on Cancel, and Enter, Escape and a click outside all cancel');
     }
 

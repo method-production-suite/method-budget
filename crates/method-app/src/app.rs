@@ -176,7 +176,7 @@ pub async fn open_budget<R: Runtime>(
     if let Some(dir) = start {
         dialog = dialog.set_directory(dir);
     }
-    let Some(picked) = dialog.blocking_pick_file() else {
+    let Some(picked) = crate::filewin::pick_file(&window, dialog) else {
         return Ok(None);
     };
     let path = picked.into_path().map_err(|e| e.to_string())?;
@@ -203,7 +203,7 @@ pub(crate) fn pick_budget<R: Runtime>(
     if let Some(dir) = start {
         dialog = dialog.set_directory(dir);
     }
-    let Some(picked) = dialog.blocking_pick_file() else {
+    let Some(picked) = crate::filewin::pick_file(window, dialog) else {
         return Ok(None);
     };
     picked.into_path().map(Some).map_err(|e| e.to_string())
@@ -272,7 +272,7 @@ fn save_doc<R: Runtime>(
             if let Some(dir) = start.0 {
                 dialog = dialog.set_directory(dir);
             }
-            let Some(picked) = dialog.blocking_save_file() else {
+            let Some(picked) = crate::filewin::save(window, dialog) else {
                 return Ok(None);
             };
             let picked = picked.into_path().map_err(|e| e.to_string())?;
@@ -1215,6 +1215,10 @@ pub fn run() {
                 if window.label() == crate::tools::MAIN {
                     crate::safety_app::on_opened(window.app_handle(), paths.clone());
                 }
+            }
+            // A file window's Edit menu (src/filewin.rs).
+            if let tauri::WindowEvent::Focused(_) = event {
+                crate::filewin::on_focus_change(window.app_handle());
             }
             // Leaving the app autosaves now rather than in a few seconds.
             // Going from the main window to the tools window (or back) isn't
