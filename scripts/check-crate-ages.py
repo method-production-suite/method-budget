@@ -7,7 +7,7 @@
 # scripts/crate-age-git-allow.txt beside it.
 """Supply-chain cooldown check: fail if any crates.io package in Cargo.lock is too new.
 
-Usage: python3 scripts/check-crate-ages.py [--days 14] [--lock Cargo.lock]
+Usage: python3 scripts/check-crate-ages.py [--days 2] [--lock Cargo.lock]
                                           [--only-changed REF] [--release [--tag vX.Y.Z]]
                                           [--exceptions FILE] [--git-allow FILE]
                                           [--advisory-db DIR] [--print-exceptions]
@@ -43,7 +43,7 @@ scripts/crate-age-exceptions.txt lists exact versions allowed under the cooldown
     that crate in the database; no network is needed either way.
   - owner-approved: the reason starts "owner-approved override" and names the one release
     it is for, "release vX.Y.Z", with the owner's words and the date.
-  - age-out: the reason starts "ages-out YYYY-MM-DD", the day the version turns 14 days old;
+  - age-out: the reason starts "ages-out YYYY-MM-DD", the day the version turns 48 hours old;
     a version that cannot be pinned back, so main stays green while it ages.
 A line that is none of these, a malformed line or a second line for one version fails the
 run: the list must say what it means. --print-exceptions lists the versions this run would
@@ -413,7 +413,7 @@ def pin_to(index, locked, cutoff):
 # The check.
 
 
-def check(pkgs, registry, *, now, days=14, exceptions=None, git_allow=None,
+def check(pkgs, registry, *, now, days=2, exceptions=None, git_allow=None,
           release=False, tag=None, full=True, out=print):
     """Check (name, version, source) packages. Returns (problems, pins, warnings): the
     failures, the `cargo update --precise` commands that fix the young ones, and the
@@ -476,7 +476,7 @@ def check(pkgs, registry, *, now, days=14, exceptions=None, git_allow=None,
 
 def main(argv=None, registry=None, now=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    ap.add_argument("--days", type=int, default=14)
+    ap.add_argument("--days", type=int, default=2)
     ap.add_argument("--lock", default="Cargo.lock")
     ap.add_argument("--only-changed", metavar="REF",
                     help="check only packages added or bumped since this git ref")

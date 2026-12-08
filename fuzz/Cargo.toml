@@ -10,7 +10,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
-# Pinned, like the workspace's dependencies, to versions past the 14-day
+# Pinned, like the workspace's dependencies, to versions past the 48-hour
 # cooldown (scripts/check-crate-ages.py --lock fuzz/Cargo.lock).
 libfuzzer-sys = "=0.4.13"
 method-format = { path = "../crates/method-format", features = ["fuzzing"] }
