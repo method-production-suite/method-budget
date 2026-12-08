@@ -255,6 +255,8 @@ pub async fn tools_window<R: Runtime>(
     show: bool,
     geometry: Option<Geometry>,
 ) -> Result<(), String> {
+    // A question waiting in a hidden window is cancelled (src/ask.rs).
+    app.state::<crate::ask::Waiting>().set_hidden(TOOLS, !show);
     if let Some(w) = app.get_webview_window(TOOLS) {
         let shown = if show {
             w.show()

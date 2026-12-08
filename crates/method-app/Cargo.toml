@@ -23,6 +23,15 @@ tauri-build = { version = "=2.7.2", features = [] }
 # in the build through Tauri; nothing new).
 serde_json = "=1.0.157"
 
+# A program of its own: menus are made only on the main thread.
+[[test]]
+name = "edit_menu"
+harness = false
+
+[dev-dependencies]
+# Its stand-in for the window system (tests/edit_menu.rs).
+tauri = { version = "=2.12.2", default-features = false, features = ["test"] }
+
 [dependencies]
 method-core = { path = "../method-core" }
 method-format = { path = "../method-format" }

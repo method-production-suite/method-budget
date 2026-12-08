@@ -98,7 +98,7 @@ pub async fn compare_pick_files<R: Runtime>(
     if let Some(dir) = start {
         dialog = dialog.set_directory(dir);
     }
-    let Some(picked) = dialog.blocking_pick_files() else {
+    let Some(picked) = crate::filewin::pick_files(&window, dialog) else {
         return Ok(Vec::new());
     };
     let paths = picked

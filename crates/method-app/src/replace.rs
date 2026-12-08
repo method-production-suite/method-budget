@@ -121,7 +121,7 @@ mod tests {
                 continue;
             }
             let text = std::fs::read_to_string(&p).unwrap();
-            let dialogs = text.matches("blocking_save_file()").count();
+            let dialogs = text.matches("filewin::save(").count();
             let asks = text.matches("may_replace(").count();
             seen += dialogs;
             let want = if name == "review.rs" { 0 } else { dialogs };

@@ -230,7 +230,7 @@ pub async fn review_open<R: Runtime>(
     if let Some(dir) = dir {
         dialog = dialog.set_directory(dir);
     }
-    let Some(picked) = dialog.blocking_pick_file() else {
+    let Some(picked) = crate::filewin::pick_file(&window, dialog) else {
         return Ok(None);
     };
     let path = picked.into_path().map_err(|e| e.to_string())?;
@@ -385,7 +385,7 @@ pub async fn review_save<R: Runtime>(
             if let Some(dir) = dir {
                 dialog = dialog.set_directory(dir);
             }
-            let Some(picked) = dialog.blocking_save_file() else {
+            let Some(picked) = crate::filewin::save(&window, dialog) else {
                 return Ok(None);
             };
             (picked.into_path().map_err(|e| e.to_string())?, true)

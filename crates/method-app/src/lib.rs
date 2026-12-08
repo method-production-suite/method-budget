@@ -20,6 +20,7 @@ pub mod display;
 pub mod explain;
 pub mod export;
 pub mod export_import;
+pub mod filewin;
 pub mod find;
 pub mod help;
 pub mod history;

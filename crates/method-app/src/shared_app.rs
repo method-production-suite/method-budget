@@ -259,7 +259,7 @@ pub async fn share_pick_folder<R: Runtime>(
     if let Some(dir) = start {
         dialog = dialog.set_directory(dir);
     }
-    let Some(picked) = dialog.blocking_pick_folder() else {
+    let Some(picked) = crate::filewin::pick_folder(&window, dialog) else {
         return Ok(None);
     };
     let dir = picked.into_path().map_err(|e| e.to_string())?;

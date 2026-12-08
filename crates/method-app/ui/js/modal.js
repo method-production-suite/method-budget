@@ -54,6 +54,21 @@ function openBehind() {
   behind = [];
 }
 
+// Takes a closing dialog down. One that closes by itself under a question
+// leaves the page to the question, which gives the focus back for it.
+let focusAfterQuestion = null;
+
+function takeDown(backdrop, giveFocusBack) {
+  backdrop.remove();
+  if (cancelQuestion && open !== backdrop) {
+    focusAfterQuestion = giveFocusBack;
+    return;
+  }
+  open = null;
+  openBehind();
+  giveFocusBack();
+}
+
 // Where focus goes back when a dialog closes: the element that opened it, or,
 // when that element was drawn again while the dialog was open (a list or row
 // redrawn after an edit), its replacement: the element with the same id, else
@@ -122,10 +137,7 @@ export function formDialog({ title, message = '', fields = [], submitText = t('m
     const backdrop = el('div', { class: 'modal-backdrop' }, form);
 
     const close = (result) => {
-      open = null;
-      backdrop.remove();
-      openBehind();
-      giveFocusBack();
+      takeDown(backdrop, giveFocusBack);
       resolve(result);
     };
     cancel.addEventListener('click', () => close(false));
@@ -166,9 +178,9 @@ export function formDialog({ title, message = '', fields = [], submitText = t('m
  * Asks before something that can't be undone: Cancel has the focus, so Enter
  * cancels, as Escape and a click outside do. It goes on top of an open dialog,
  * which is there again afterwards. Resolves true only when `confirmText` was
- * pressed.
+ * pressed. Aborting `signal` cancels it.
  */
-export function questionDialog({ title, message, confirmText }) {
+export function questionDialog({ title, message, confirmText, signal = null }) {
   if (cancelQuestion) cancelQuestion();
   return new Promise((resolve) => {
     const root = $('modal-root');
@@ -190,12 +202,16 @@ export function questionDialog({ title, message, confirmText }) {
       cancelQuestion = null;
       backdrop.remove();
       for (const n of covered) n.inert = false;
-      open = under;
-      if (!under) openBehind();
-      giveFocusBack();
+      const left = under && under.isConnected;
+      open = left ? under : null;
+      if (!left) openBehind();
+      (under && !left && focusAfterQuestion ? focusAfterQuestion : giveFocusBack)();
+      focusAfterQuestion = null;
       resolve(result);
     };
     cancelQuestion = () => close(false);
+    focusAfterQuestion = null;
+    if (signal) signal.addEventListener('abort', () => close(false));
     cancel.addEventListener('click', () => close(false));
     ok.addEventListener('click', () => close(true));
     backdrop.addEventListener('mousedown', (e) => {
@@ -252,11 +268,8 @@ export function anchoredDialog({ anchor, title, message = '', label, value = '',
     const backdrop = el('div', { class: 'popover-backdrop' }, form);
 
     const close = (result) => {
-      open = null;
-      backdrop.remove();
       setRules('popover', '');
-      openBehind();
-      giveFocusBack();
+      takeDown(backdrop, giveFocusBack);
       resolve(result);
     };
     cancel.addEventListener('click', () => close(false));
@@ -341,11 +354,8 @@ export function anchoredForm({ anchor, title, message = '', fields = [], submitT
     form.addEventListener('method:pick', refresh);
 
     const close = (result) => {
-      open = null;
-      backdrop.remove();
       setRules('popover', '');
-      openBehind();
-      giveFocusBack();
+      takeDown(backdrop, giveFocusBack);
       resolve(result);
     };
     cancel.addEventListener('click', () => close(false));
@@ -529,11 +539,8 @@ export function customDialog(build, { onClose = null } = {}) {
   const giveFocusBack = rememberFocus();
   let backdrop = null;
   const close = () => {
-    if (!backdrop || open !== backdrop) return;
-    open = null;
-    backdrop.remove();
-    openBehind();
-    giveFocusBack();
+    if (!backdrop || !backdrop.isConnected) return;
+    takeDown(backdrop, giveFocusBack);
     if (onClose) onClose();
   };
   const box = build(close);

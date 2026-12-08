@@ -490,6 +490,56 @@ fn submenu<R: Runtime>(
     Ok(menu)
 }
 
+/// The two Edit menus: the app's, and the one that stands in for it while a
+/// file window has the keyboard (src/filewin.rs).
+#[cfg(target_os = "macos")]
+struct EditMenus<R: Runtime> {
+    ours: Submenu<R>,
+    system: Submenu<R>,
+}
+
+/// An Edit menu of the system's own items, which act on whatever has the
+/// keyboard.
+#[cfg(target_os = "macos")]
+fn system_edit_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Submenu<R>> {
+    Submenu::with_items(
+        app,
+        tr("menu.bar.edit"),
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )
+}
+
+/// Puts the system's Edit menu in the menu bar in place of the app's, or the
+/// app's back. The whole menu, because macOS adds items of its own to Edit and
+/// items are removed by position. On the main thread.
+#[cfg(target_os = "macos")]
+pub fn edit_for_file_window<R: Runtime>(app: &AppHandle<R>, system: bool) -> tauri::Result<()> {
+    let (Some(menu), Some(edit)) = (app.menu(), app.try_state::<EditMenus<R>>()) else {
+        return Ok(());
+    };
+    let (old, new) = if system {
+        (&edit.ours, &edit.system)
+    } else {
+        (&edit.system, &edit.ours)
+    };
+    let Some(at) = menu.items()?.iter().position(|i| i.id() == old.id()) else {
+        return Ok(()); // already so
+    };
+    // In before out, so there is always one.
+    menu.insert(new, at)?;
+    menu.remove_at(at + 1)?;
+    Ok(())
+}
+
 /// Builds the menu bar. `&` marks the Alt-key letter on Windows and Linux
 /// (macOS ignores it).
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
@@ -545,7 +595,13 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         append(app, &file, FILE_QUIT)?;
     }
     menu.append(&file)?;
-    menu.append(&submenu(app, &tr("menu.bar.edit"), EDIT)?)?;
+    let edit = submenu(app, &tr("menu.bar.edit"), EDIT)?;
+    menu.append(&edit)?;
+    #[cfg(target_os = "macos")]
+    app.manage(EditMenus {
+        ours: edit,
+        system: system_edit_menu(app)?,
+    });
     menu.append(&submenu(app, &tr("menu.bar.insert"), INSERT)?)?;
     menu.append(&submenu(app, &tr("menu.bar.format"), FORMAT)?)?;
     menu.append(&submenu(app, &tr("menu.bar.go"), GO)?)?;
