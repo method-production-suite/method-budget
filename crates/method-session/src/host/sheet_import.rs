@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use super::{json, Call, Error, FileIn};
 use crate::sheet_import::{self as si, Imported, Request, SheetSources};
+use crate::sheet_update as su;
 
 pub(super) fn dispatch(d: &Call<'_>) -> Option<Result<Value, Error>> {
     Some(match d.command() {
@@ -29,8 +30,40 @@ pub(super) fn dispatch(d: &Call<'_>) -> Option<Result<Value, Error>> {
             let view = d.state().lock_doc(Some(id))?.finish(None);
             json(Imported { view, message })
         })(),
+        // The lines an edited export came from, updated (src/sheet_update.rs).
+        "sheet_update_review" => (|| {
+            let a: Token = d.args()?;
+            let b = d.lock()?.budget().clone();
+            let (_, book) = d.kept::<SheetSources>().get(a.token)?;
+            json(su::review(&b, &book)?)
+        })(),
+        "sheet_update_totals" => (|| {
+            let a: Picks = d.args()?;
+            let b = d.lock()?.budget().clone();
+            let (_, book) = d.kept::<SheetSources>().get(a.token)?;
+            json(su::totals(&b, &book, &a.picks)?)
+        })(),
+        "sheet_update" => (|| {
+            let a: Picks = d.args()?;
+            let (_, book) = d.kept::<SheetSources>().get(a.token)?;
+            let mut s = d.lock()?;
+            let message = su::apply(&mut s, &book, &a.picks)?;
+            let view = s.finish(None);
+            json(Imported { view, message })
+        })(),
         _ => return None,
     })
+}
+
+#[derive(Deserialize)]
+struct Token {
+    token: u64,
+}
+
+#[derive(Deserialize)]
+struct Picks {
+    token: u64,
+    picks: Vec<su::Pick>,
 }
 
 #[derive(Deserialize)]

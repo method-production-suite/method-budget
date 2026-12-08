@@ -32,6 +32,7 @@ use tauri_plugin_dialog::DialogExt;
 use crate::app::{finish, AppState, DocId};
 
 pub use method_session::sheet_import::*;
+use method_session::sheet_update;
 
 /// Reads the file at `path` for import: at most [`MAX_FILE_BYTES`] (Import
 /// Actuals reads its files the same way, src/actuals.rs).
@@ -119,6 +120,59 @@ pub fn sheet_import<R: Runtime>(
     ))?;
     Ok(Imported {
         view: finish(&window, &mut state.lock_doc(Some(id))?, None),
+        message: crate::i18n::engine(&message),
+    })
+}
+
+/// The changes the picked sheet, an edited export of budget `doc`, would
+/// make (method-session's `sheet_update`); `None` when it isn't one.
+#[tauri::command]
+pub fn sheet_update_review(
+    state: State<'_, AppState>,
+    sources: State<'_, SheetSources>,
+    doc: Option<DocId>,
+    token: u64,
+) -> Result<Option<sheet_update::Review>, String> {
+    let b = state.lock_doc(doc)?.budget().clone();
+    crate::i18n::engine_dto(
+        sources
+            .get(token)
+            .and_then(|(_, book)| sheet_update::review(&b, &book)),
+    )
+}
+
+/// What the budget comes to now, and with the ticked changes.
+#[tauri::command]
+pub fn sheet_update_totals(
+    state: State<'_, AppState>,
+    sources: State<'_, SheetSources>,
+    doc: Option<DocId>,
+    token: u64,
+    picks: Vec<sheet_update::Pick>,
+) -> Result<sheet_update::Totals, String> {
+    let b = state.lock_doc(doc)?.budget().clone();
+    crate::i18n::engine_err(
+        sources
+            .get(token)
+            .and_then(|(_, book)| sheet_update::totals(&b, &book, &picks)),
+    )
+}
+
+/// Makes the ticked changes, as one undo step.
+#[tauri::command]
+pub fn sheet_update<R: Runtime>(
+    window: WebviewWindow<R>,
+    state: State<'_, AppState>,
+    sources: State<'_, SheetSources>,
+    doc: Option<DocId>,
+    token: u64,
+    picks: Vec<sheet_update::Pick>,
+) -> Result<Imported, String> {
+    let (_, book) = crate::i18n::engine_err(sources.get(token))?;
+    let mut s = state.lock_doc(doc)?;
+    let message = crate::i18n::engine_err(sheet_update::apply(&mut s, &book, &picks))?;
+    Ok(Imported {
+        view: finish(&window, &mut s, None),
         message: crate::i18n::engine(&message),
     })
 }

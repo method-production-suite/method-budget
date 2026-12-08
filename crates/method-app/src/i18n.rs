@@ -298,6 +298,14 @@ impl Localize for method_session::sheet_import::PreviewDto {
     }
 }
 
+impl Localize for method_session::sheet_update::Review {
+    fn localize(&mut self) {
+        for c in &mut self.changes {
+            c.problem.localize();
+        }
+    }
+}
+
 impl Localize for method_session::clipboard::Preview {
     fn localize(&mut self) {
         self.notes.localize();
@@ -488,6 +496,7 @@ mod tests {
         "diffmerge.js",
         "importsetup.js",
         "sheetimport.js",
+        "sheetupdate.js",
         "coaimport.js",
         "exchangeimport.js",
         "levels.js",

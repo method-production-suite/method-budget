@@ -15,6 +15,7 @@
 //! [`zip`] (stored entries, CRC-32) and [`xlsx`] (the SpreadsheetML parts).
 
 pub mod csv;
+pub mod linecheck;
 mod tables;
 pub mod xlsx;
 pub mod zip;
@@ -189,7 +190,7 @@ pub fn render(
     Ok(match format {
         Format::Xlsx => vec![OutFile {
             path: out.to_path_buf(),
-            bytes: xlsx::write(wb)?,
+            bytes: xlsx::write(&linecheck::with_codes(wb))?,
         }],
         Format::Tsv => {
             let detail = wb.sheet(DETAIL).ok_or(ExportError::ReportMismatch)?;

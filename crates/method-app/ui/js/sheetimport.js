@@ -21,6 +21,7 @@ import { customDialog } from './modal.js';
 import { money } from './format.js';
 import { readPref, writePref } from './prefs.js';
 import { t } from './i18n.js';
+import { showUpdate } from './sheetupdate.js';
 
 /** The fields' names in the dialog, by the key Rust uses. */
 export const FIELD_LABELS = {
@@ -172,7 +173,15 @@ export async function importSpreadsheet(ctx) {
     ctx.focus();
     return;
   }
-  showDialog(ctx, picked);
+  // An edited export of this budget updates the lines it came from.
+  let review = null;
+  try {
+    review = await ctx.invoke('sheet_update_review', { token: picked.token });
+  } catch (e) {
+    ctx.toast(e);
+  }
+  if (review) showUpdate(ctx, picked, review, () => showDialog(ctx, picked));
+  else showDialog(ctx, picked);
 }
 
 /**

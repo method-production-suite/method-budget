@@ -468,3 +468,49 @@ fn the_incentives_sheet_reconciles_with_the_topsheet() {
     let wb = workbook(&plain, &report(&plain)).unwrap();
     assert!(wb.sheet(INCENTIVES_SHEET).is_none());
 }
+
+/// The Line Check is in the .xlsx alone: other programs read the CSV and
+/// tab-delimited files by position.
+#[test]
+fn only_the_xlsx_has_line_checks() {
+    use method_format::export::{linecheck, render, Format, Options};
+    let b = method_core::starter::budget();
+    let wb = workbook(&b, &report(&b)).unwrap();
+    let out = |f| render(&wb, f, std::path::Path::new("Film.x"), Options::default()).unwrap();
+    for file in out(Format::Csv).iter().chain(&out(Format::Tsv)) {
+        let text = String::from_utf8(file.bytes.clone()).unwrap();
+        assert!(!text.contains(linecheck::LINE_CHECK), "{:?}", file.path);
+    }
+    let tsv = String::from_utf8(out(Format::Tsv)[0].bytes.clone()).unwrap();
+    assert!(tsv
+        .lines()
+        .next()
+        .unwrap()
+        .ends_with("\tRow ID\tFringe Range"));
+
+    let book = method_format::import::read_file(&out(Format::Xlsx)[0].bytes, "Film.xlsx").unwrap();
+    for t in &book.tables {
+        let has = t.rows[0].last().unwrap().text() == linecheck::LINE_CHECK;
+        assert_eq!(has, t.name == "Detail" || t.name == "Globals", "{}", t.name);
+    }
+
+    // Filter buttons over every column of the lines, that one too, so sorting
+    // from them moves whole rows.
+    let t = book.tables.iter().find(|t| t.name == "Detail").unwrap();
+    let last = method_format::export::xlsx::column_name(t.width() - 1);
+    let n = t.rows.len();
+    let parts = method_format::export::zip::read_entries(&out(Format::Xlsx)[0].bytes).unwrap();
+    for p in &parts {
+        let x = String::from_utf8(p.data.clone()).unwrap();
+        let on = x.contains(&format!(
+            "</sheetData><autoFilter ref=\"A1:{last}{n}\"/><pageMargins"
+        ));
+        assert_eq!(on, p.name == "xl/worksheets/sheet3.xml", "{}", p.name);
+        assert_eq!(x.contains("autoFilter"), on, "{}", p.name);
+        if p.name == "xl/workbook.xml" {
+            assert!(x.contains(&format!(
+                "localSheetId=\"2\" hidden=\"1\">Detail!$A$1:${last}${n}<"
+            )));
+        }
+    }
+}
