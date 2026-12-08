@@ -1550,7 +1550,9 @@ fn a_removal_keeps_what_the_remover_saw_through_the_folder() {
         ..last.clone()
     };
     other.sig = Some(log::sign::KeyPair::from_seed([2; 32]).sign(&other));
-    alex.dir.write_segment(&[other.clone()]).unwrap();
+    alex.dir
+        .write_segment(std::slice::from_ref(&other))
+        .unwrap();
     // A newcomer, who can't get the real one, leaves the other out.
     let (mut reader, _) = log::open_in(&path, actor(9), Ids::seeded(9), None).unwrap();
     assert_eq!(reader.log.change(last.id()), None);
@@ -1561,7 +1563,7 @@ fn a_removal_keeps_what_the_remover_saw_through_the_folder() {
     assert_eq!(alex.log.change(last.id()), Some(&last));
     assert_eq!(alex.log.project().budget, want);
     // And when the real one is back, so is everything.
-    alex.dir.write_segment(&[last.clone()]).unwrap();
+    alex.dir.write_segment(std::slice::from_ref(&last)).unwrap();
     log::load(&mut reader.log, &reader.dir);
     assert_eq!(reader.log.project().budget, want);
     let _ = fs::remove_dir_all(&dir);
