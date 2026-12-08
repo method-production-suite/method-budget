@@ -13,11 +13,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use method_core::log::hash::sha256_hex;
+use method_core::log::hash::{sha256, sha256_hex};
 use method_core::log::{
-    ActorId, Binding, Change, ChangeId, Field, Frontier, Ids, Kind, ListKey, ListName, Log,
-    LogError, Member, Node, Op, Placement, Projection, PublicKey, Role, Side, Signature, Signer,
-    Stamp, Uid, Value,
+    ActorId, Binding, Chain, Change, ChangeHash, ChangeId, Field, Frontier, Ids, Kind, ListKey,
+    ListName, Log, LogError, Member, Node, Op, Placement, Projection, PublicKey, Role, Side,
+    Signature, Signer, Stamp, Uid, Value,
 };
 
 pub mod sign;
@@ -35,7 +35,7 @@ use crate::fsio::{read_capped, read_to_string_capped, MAX_READ_BYTES};
 /// The value of `format` in `budget.json`.
 pub const LOG_FORMAT_NAME: &str = "method-budget-log";
 /// The highest log format version this build reads.
-pub const LOG_FORMAT_VERSION: u64 = 5;
+pub const LOG_FORMAT_VERSION: u64 = 6;
 /// The version a log is written at until someone is given a role.
 pub const LOG_FORMAT_BASE: u64 = 1;
 /// The version from the first role on (decisions.md, entry 78): `budget.json`
@@ -59,9 +59,18 @@ pub const LOG_FORMAT_INVITES: u64 = 4;
 /// Budget 0.9.0 and older) refuses the folder as newer than it reads
 /// rather than reading roles it can't judge.
 pub const LOG_FORMAT_KEYED: u64 = 5;
+/// The version from the first chained change on (decisions.md, entry 104):
+/// `budget.json` and every segment holding a change with a `prev` or `heads`
+/// say 6, so a program that reads only 5 (Method Budget 0.10.0 and older)
+/// refuses the folder as newer than it reads rather than failing on fields
+/// it doesn't know.
+pub const LOG_FORMAT_CHAINED: u64 = 6;
 
 /// The format a segment holding `changes` is written at.
 fn format_for(changes: &[Change]) -> u64 {
+    if changes.iter().any(|c| c.chain.is_some()) {
+        return LOG_FORMAT_CHAINED;
+    }
     if changes.iter().any(|c| {
         c.ops
             .iter()
@@ -624,8 +633,15 @@ impl TryFrom<FileOp> for Op {
 struct FileChange {
     actor: String,
     seq: u64,
+    /// The hash of the author's change before it (decisions.md, entry 104),
+    /// 64 hex characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prev: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     deps: BTreeMap<String, u64>,
+    /// The hash of the last change in effect of each actor in `deps`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    heads: BTreeMap<String, String>,
     lamport: u64,
     time: String,
     label: String,
@@ -825,10 +841,27 @@ pub fn unsigned_line(c: &Change) -> String {
     serde_json::to_string(&file_change(c, None)).expect("a change always serializes")
 }
 
+/// The hash later changes name `c` by (decisions.md, entry 104): the SHA-256
+/// of its line as a reader rebuilds it, its signature included.
+pub fn change_hash(c: &Change) -> ChangeHash {
+    let mut line = change_to_json(c);
+    // A signed line is always the one a reader rebuilds, or its signature
+    // wouldn't check. An unsigned one is, once it has been read back.
+    if c.sig.is_none() {
+        if let Ok(read) = change_from_json(&line) {
+            line = change_to_json(&read);
+        }
+    }
+    ChangeHash(sha256(line.as_bytes()))
+}
+
 fn file_change(c: &Change, sig: Option<String>) -> FileChange {
+    let heads = c.chain.iter().flat_map(|c| &c.heads);
     FileChange {
         actor: c.actor.hex(),
         seq: c.seq,
+        prev: c.chain.as_ref().and_then(|c| c.prev).map(|h| h.hex()),
+        heads: heads.map(|(a, h)| (a.hex(), h.hex())).collect(),
         deps: c.deps.0.iter().map(|(a, s)| (a.hex(), *s)).collect(),
         lamport: c.lamport,
         time: c.time.clone(),
@@ -848,6 +881,17 @@ pub fn change_from_json(line: &str) -> Result<Change, String> {
             s,
         );
     }
+    let hash = |h: &str| ChangeHash::parse(h).ok_or_else(|| format!("bad hash {h:?}"));
+    let prev = f.prev.as_deref().map(hash).transpose()?;
+    let heads = f
+        .heads
+        .iter()
+        .map(|(a, h)| {
+            let actor = ActorId::parse(a).ok_or_else(|| format!("bad actor {a:?}"))?;
+            Ok((actor, hash(h)?))
+        })
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
+    let chain = (prev.is_some() || !heads.is_empty()).then_some(Chain { prev, heads });
     Ok(Change {
         actor: ActorId::parse(&f.actor).ok_or_else(|| format!("bad actor {:?}", f.actor))?,
         seq: f.seq,
@@ -860,6 +904,7 @@ pub fn change_from_json(line: &str) -> Result<Change, String> {
             .into_iter()
             .map(Op::try_from)
             .collect::<Result<_, String>>()?,
+        chain,
         sig: f
             .sig
             .map(|s| Signature::parse(&s).ok_or_else(|| format!("bad signature {s:?}")))
@@ -2274,7 +2319,49 @@ pub fn trust_owner_key(
     time: &str,
 ) -> Result<(), LogFileError> {
     write_owner_key(dir, info, key, time)?;
+    // That the person said so, which a link made before the owner moved
+    // doesn't undo (decisions.md, entry 105).
+    write_owner_key(&trusted_dir(dir), info, key, time)?;
     note_budget(dir, path, info, Some(key), time)
+}
+
+fn trusted_dir(dir: &Path) -> PathBuf {
+    dir.join("trusted")
+}
+
+/// The owner key the person at this computer chose to trust for the budget
+/// `info` describes ([`trust_owner_key`]), kept in `dir`.
+pub fn trusted_owner_key(dir: &Path, info: &BudgetInfo) -> Option<PublicKey> {
+    remembered_owner_key(&trusted_dir(dir), info)
+}
+
+/// What a person joining from a link is told when the owner's key isn't the
+/// one the link names.
+pub const NOT_LINKS_OWNER: &str =
+    "This budget\u{2019}s owner isn\u{2019}t the one the link names. Ask whoever sent it.";
+
+/// Remembers in `dir` the owner's key an invite link names (decisions.md,
+/// entry 105), before the budget at `path` is read: from then on a different
+/// key in the owner's name is kept out. A key this computer remembers
+/// already stays; when it is another one, and not one the person chose to
+/// trust, the link is refused ([`NOT_LINKS_OWNER`]). Nothing is remembered
+/// on the owner's own computer (`person` is the owner).
+pub fn expect_owner_key(
+    dir: &Path,
+    path: &Path,
+    info: &BudgetInfo,
+    person: ActorId,
+    key: PublicKey,
+    time: &str,
+) -> Result<(), LogFileError> {
+    if person == info.genesis.actor {
+        return Ok(());
+    }
+    match carried_owner_key(dir, path, info)? {
+        None => write_owner_key(dir, info, key, time),
+        Some(k) if k == key || trusted_owner_key(dir, info) == Some(k) => Ok(()),
+        Some(_) => Err(LogFileError(NOT_LINKS_OWNER.into())),
+    }
 }
 
 /// Whether the log folder beside this budget now belongs to another budget
@@ -2518,6 +2605,7 @@ mod tests {
             time: "2026-11-20T00:00:00Z".into(),
             label: "last".into(),
             ops: vec![],
+            chain: None,
             sig: None,
         }]);
         if let Ok(bytes) = one {
@@ -2686,6 +2774,7 @@ mod tests {
             time: "2026-10-21T00:00:00Z".into(),
             label: "Invites".into(),
             ops,
+            chain: None,
             sig: None,
         };
         let line = change_to_json(&change);
@@ -2755,6 +2844,7 @@ mod tests {
                 })
                 .chain([Op::ActsFor { person: actor(3) }])
                 .collect(),
+            chain: None,
             sig: None,
         };
         let line = change_to_json(&change);
@@ -3054,6 +3144,8 @@ pub mod fuzzing {
     /// A fresh log taking in `changes` in order, then its view of the budget.
     fn take(changes: Vec<Change>) {
         let mut log = Log::new(ActorId([1; 32]), Ids::seeded(1));
+        // Hashes every change and follows its chain (decisions.md, entry 104).
+        log.set_verifier(Arc::new(sign::Ed25519));
         for c in changes {
             let _ = log.apply(c);
         }

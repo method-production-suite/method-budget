@@ -630,6 +630,7 @@ fn a_malformed_change_is_refused_and_listed() {
             field: Field::Name,
             value: Value::text("x"),
         }],
+        chain: None,
         sig: None,
     };
     assert!(matches!(
@@ -1443,7 +1444,7 @@ fn rejected_ids(log: &Log) -> BTreeSet<ChangeId> {
 /// A change by `who` that claims to have seen everything in `seen`: what a
 /// changed or old app could write, never this one.
 fn forged(who: ActorId, seq: u64, seen: &Log, ops: Vec<Op>) -> Change {
-    Change {
+    let mut c = Change {
         actor: who,
         seq,
         deps: seen.frontier().clone(),
@@ -1451,7 +1452,19 @@ fn forged(who: ActorId, seq: u64, seen: &Log, ops: Vec<Op>) -> Change {
         time: T.into(),
         label: "forged".into(),
         ops,
+        chain: None,
         sig: None,
+    };
+    chain(seen, &mut c);
+    c
+}
+
+/// Makes `c` name the changes it follows as `seen` took them in, once
+/// changes in that budget do (decisions.md, entry 104): what whoever writes
+/// one by hand would do too, so it is judged on the rest.
+fn chain(seen: &Log, c: &mut Change) {
+    if seen.changes().any(|c| c.chain.is_some()) {
+        c.chain = seen.chain_for(c.actor, c.seq, &c.deps);
     }
 }
 
@@ -1856,6 +1869,7 @@ fn a_forged_first_change_never_takes_the_budget() {
             role: Role::Admin,
             key: None,
         }],
+        chain: None,
         sig: None,
     };
     let second_start = adopt(0, &sample()).changes().next().unwrap().clone();
@@ -2109,6 +2123,7 @@ fn acts_for_never_raises_a_member() {
                 key: None,
             },
         ],
+        chain: None,
         sig: None,
     };
     let bad = vec![
@@ -2276,6 +2291,11 @@ struct TestVerifier;
 impl Verifier for TestVerifier {
     fn verify(&self, key: &PublicKey, change: &Change) -> bool {
         change.sig == Some(test_sig(key, change))
+    }
+    fn hash(&self, change: &Change) -> method_core::log::ChangeHash {
+        method_core::log::ChangeHash(method_core::log::hash::sha256(
+            format!("{change:?}").as_bytes(),
+        ))
     }
     fn verify_message(&self, key: &PublicKey, message: &[u8], sig: &Signature) -> bool {
         *sig == test_message_sig(key, message)
@@ -3280,8 +3300,10 @@ fn claim_change(who: u8, seen: &Log, invite: Uid, secret: u8, time: &str) -> Cha
                 key: PublicKey([who; 32]),
             },
         ],
+        chain: None,
         sig: None,
     };
+    chain(seen, &mut c);
     c.sig = Some(TestKey(who).sign(&c));
     c
 }
@@ -3421,6 +3443,7 @@ fn claims_that_dont_stand_are_refused_and_listed() {
     let mut own = claim_change(1, &owner, inv, 51, T);
     own.ops.truncate(1);
     own.seq = owner.own_seq() + 1;
+    chain(&owner, &mut own);
     own.sig = None;
     own.sig = Some(TestKey(1).sign(&own));
     check(own, invites::why::OWNER);
@@ -3795,6 +3818,7 @@ fn minimal_claim(who: u8, seen: &Log, invite: Uid, secret: u8, lamport: u64) -> 
     let mut c = claim_change(who, seen, invite, secret, T);
     c.deps = deps;
     c.lamport = lamport;
+    chain(seen, &mut c);
     c.sig = None;
     c.sig = Some(TestKey(who).sign(&c));
     c
@@ -4072,4 +4096,679 @@ fn a_profile_is_signed_and_checked() {
     odd.sig = Some(TestKey(2).sign(&odd));
     assert!(owner.apply(odd).is_err());
     assert_eq!(owner.profile_of(actor(2)).unwrap().0, "Jordan L.");
+}
+
+// ---------------------------------------------------------------------------
+// Chained changes (decisions.md, entry 104).
+
+use method_core::log::{chain as chains, refused};
+
+/// `c` written again by whoever holds key `k`, with other ops: a different
+/// change with its number.
+fn instead(c: &Change, k: u8, label: &str, ops: Vec<Op>) -> Change {
+    let mut c = Change {
+        label: label.into(),
+        ops,
+        sig: None,
+        ..c.clone()
+    };
+    c.sig = Some(TestKey(k).sign(&c));
+    c
+}
+
+/// The owner's budget with Jordan (actor 2, key 2) an editor who has put a
+/// key in and made `edits` edits, all taken in by the owner.
+fn with_jordan(edits: u32) -> (Log, Log) {
+    let mut owner = signed_budget();
+    let mut jordan = signed_follower(2, &owner, 2);
+    for n in 0..edits {
+        try_edit(&mut jordan, |b| b.title = format!("Jordan {n}"))
+            .unwrap()
+            .unwrap();
+    }
+    send(&jordan, &mut owner);
+    assert!(owner.rejected().is_empty(), "{:?}", owner.rejected());
+    (owner, jordan)
+}
+
+fn change_of(log: &Log, who: u8, seq: u64) -> Change {
+    let actor = actor(who);
+    log.change(ChangeId { actor, seq }).unwrap().clone()
+}
+
+/// A fresh reader given `changes` one by one, in the order given.
+fn reads(changes: &[Change]) -> Log {
+    let mut log = keyed(Log::new(actor(9), Ids::seeded(9)), None);
+    log.set_genesis(ChangeId {
+        actor: actor(1),
+        seq: 1,
+    });
+    deliver_all(&mut log, changes);
+    log
+}
+
+/// A fresh reader given `changes` all at once, as a folder is read.
+fn reads_at_once(changes: &[Change]) -> Log {
+    let mut log = keyed(Log::new(actor(9), Ids::seeded(9)), None);
+    log.set_genesis(ChangeId {
+        actor: actor(1),
+        seq: 1,
+    });
+    log.apply_all(changes.to_vec());
+    log
+}
+
+#[test]
+fn a_signed_change_names_the_ones_it_follows() {
+    let (mut owner, jordan) = with_jordan(2);
+    let hash = |c: &Change| TestVerifier.hash(c);
+    let first = change_of(&jordan, 2, 1);
+    let second = change_of(&jordan, 2, 2);
+    let a = first.chain.as_ref().unwrap();
+    assert_eq!(a.prev, None, "nothing before the first");
+    let grant = owner.changes().find(|c| c.grants()).unwrap().clone();
+    assert_eq!(
+        a.heads,
+        std::collections::BTreeMap::from([(actor(1), hash(&grant))])
+    );
+    let b = second.chain.as_ref().unwrap();
+    assert_eq!(b.prev, Some(hash(&first)));
+    assert_eq!(b.heads[&actor(1)], hash(&grant));
+    // The owner's first role is the first chained change, and names the
+    // unsigned one before it.
+    let genesis = change_of(&owner, 1, 1);
+    assert_eq!(genesis.chain, None);
+    assert_eq!(grant.chain.as_ref().unwrap().prev, Some(hash(&genesis)));
+    // A refused number is skipped: the last change in effect is named.
+    let junk = forged(actor(2), 3, &jordan, vec![title_op("Nope")]);
+    assert!(owner.apply(junk).is_err());
+    let id = owner.revoke(actor(2), "Remove", T).unwrap();
+    let c = owner.change(id).unwrap();
+    assert_eq!(c.deps.get(&actor(2)), 3);
+    assert_eq!(c.chain.as_ref().unwrap().heads[&actor(2)], hash(&second));
+}
+
+#[test]
+fn a_budget_without_roles_is_never_chained() {
+    let mut owner = keyed(adopt(1, &sample()), Some(1));
+    try_edit(&mut owner, |b| b.title = "Mine".into()).unwrap();
+    assert!(owner.changes().all(|c| c.chain.is_none()));
+}
+
+/// What the remover had taken in stands, and a different change with one of
+/// those numbers is left out, on every computer, whatever order they come in.
+#[test]
+fn a_removal_keeps_the_changes_the_remover_had_seen_in_any_order() {
+    let (mut owner, jordan) = with_jordan(3);
+    owner.revoke(actor(2), "Remove", T).unwrap();
+    let real = written(&[&owner]);
+    let budget = normalized(&owner.project().budget);
+    let third = change_of(&jordan, 2, 3);
+    let second = change_of(&jordan, 2, 2);
+    let edited = |c: &Change| instead(c, 2, "Other", vec![title_op("Other")]);
+    // Saying it had seen the removal, holding only what anyone may write.
+    let mut seen = third.clone();
+    seen.deps = owner.frontier().clone();
+    seen.deps.advance(actor(2), 2);
+    seen.chain = owner.chain_for(actor(2), 3, &seen.deps);
+    seen.lamport = owner.lamport() + 1;
+    let name = Op::Profile {
+        name: "Jordan".into(),
+        color: "blue".into(),
+    };
+    // As an app from before the chain would have written it.
+    let mut old = third.clone();
+    old.chain = None;
+    let mut old_second = second.clone();
+    old_second.chain = None;
+    let cases: Vec<Vec<Change>> = vec![
+        vec![edited(&third)],
+        vec![edited(&second)],
+        vec![edited(&second), edited(&third)],
+        vec![instead(&seen, 2, "Name", vec![name])],
+        vec![instead(&seen, 2, "Empty", vec![])],
+        vec![instead(&old, 2, "Old", vec![title_op("Old")])],
+        vec![instead(&old_second, 2, "Old", vec![title_op("Old")])],
+    ];
+    for (n, others) in cases.iter().enumerate() {
+        let all: Vec<Change> = real.iter().chain(others).cloned().collect();
+        let mut logs = Vec::new();
+        let mut rng = Rng::new(n as u64);
+        for _ in 0..24 {
+            let mut order = all.clone();
+            rng.shuffle(&mut order);
+            logs.push(reads(&order));
+            logs.push(reads_at_once(&order));
+        }
+        // The substitutes before everything else, and after it.
+        logs.push(reads(&[others.clone(), real.clone()].concat()));
+        logs.push(reads(&all));
+        let mut late = owner.clone();
+        deliver_all(&mut late, others);
+        logs.push(late);
+        for log in &logs {
+            assert!(log.pending().is_empty(), "case {n}");
+            assert_eq!(normalized(&log.project().budget), budget, "case {n}");
+            for seq in 1..=3 {
+                assert_eq!(
+                    log.change(change_of(&jordan, 2, seq).id()),
+                    Some(&change_of(&jordan, 2, seq)),
+                    "case {n}"
+                );
+            }
+            for o in others {
+                assert!(log.forks().iter().any(|(c, _)| c == o), "case {n}");
+            }
+        }
+    }
+}
+
+/// A computer that never gets the real changes leaves the others out all the
+/// same, and takes the real ones in when they come.
+#[test]
+fn a_removal_leaves_out_a_different_change_even_where_the_real_one_never_came() {
+    let (mut owner, jordan) = with_jordan(3);
+    owner.revoke(actor(2), "Remove", T).unwrap();
+    let budget = normalized(&owner.project().budget);
+    let mine = |seq| change_of(&jordan, 2, seq);
+    // A chain of its own from the second number on, as whoever holds the key
+    // could write it, in place of the real second and third.
+    let mut alone = keyed(Log::new(actor(2), Ids::seeded(7)), Some(2));
+    let before: Vec<Change> = written(&[&owner])
+        .into_iter()
+        .filter(|c| (c.actor == actor(1) && c.seq <= 2) || (c.actor == actor(2) && c.seq == 1))
+        .collect();
+    deliver_all(&mut alone, &before);
+    for n in 0..2 {
+        try_edit(&mut alone, |b| b.title = format!("Other {n}"))
+            .unwrap()
+            .unwrap();
+    }
+    let fakes: Vec<Change> = (2..=3).map(|s| change_of(&alone, 2, s)).collect();
+    let revoke = owner.changes().last().unwrap().clone();
+    let mut given: Vec<Change> = before.clone();
+    given.extend(fakes.iter().cloned());
+    given.push(revoke.clone());
+    let mut rng = Rng::new(3);
+    for _ in 0..12 {
+        rng.shuffle(&mut given);
+        let mut log = reads(&given);
+        assert!(log.removed(actor(2)));
+        for f in &fakes {
+            assert_eq!(log.change(f.id()), None);
+        }
+        assert_ne!(log.project().budget.title, "Other 1");
+        // Then the real ones arrive.
+        let mut late = vec![mine(2), mine(3)];
+        rng.shuffle(&mut late);
+        deliver_all(&mut log, &late);
+        assert_eq!(normalized(&log.project().budget), budget);
+        assert_eq!(log.change(mine(1).id()), Some(&mine(1)));
+        assert_eq!(log.change(mine(3).id()), Some(&mine(3)));
+    }
+}
+
+/// A refused change put at someone's next number is never in their chain, so
+/// removing them keeps all that was taken in before it.
+#[test]
+fn a_planted_change_never_breaks_a_persons_chain() {
+    let (mut owner, mut jordan) = with_jordan(2);
+    // One whose links lead nowhere, unsigned and signed with another key.
+    let mut junk = forged(actor(2), 3, &jordan, vec![title_op("Nope")]);
+    let nowhere = method_core::log::ChangeHash([7; 32]);
+    if let Some(c) = junk.chain.as_mut() {
+        c.prev = Some(nowhere);
+        c.heads.insert(actor(2), nowhere);
+    }
+    junk.sig = Some(TestKey(66).sign(&junk));
+    // Jordan's own computer takes the number as used and goes on.
+    assert!(jordan.apply(junk.clone()).is_err());
+    try_edit(&mut jordan, |b| b.title = "Jordan after".into())
+        .unwrap()
+        .unwrap();
+    let fourth = change_of(&jordan, 2, 4);
+    assert_eq!(
+        fourth.chain.as_ref().unwrap().prev,
+        Some(TestVerifier.hash(&change_of(&jordan, 2, 2)))
+    );
+    let _ = owner.apply(junk.clone());
+    owner.apply(fourth.clone()).unwrap();
+    owner.revoke(actor(2), "Remove", T).unwrap();
+    assert_eq!(owner.project().budget.title, "Jordan after");
+    let mut all = written(&[&owner]);
+    let mut rng = Rng::new(8);
+    for _ in 0..24 {
+        rng.shuffle(&mut all);
+        let log = reads(&all);
+        assert_eq!(log.project().budget.title, "Jordan after");
+        assert_eq!(rejected_ids(&log), BTreeSet::from([junk.id()]));
+    }
+}
+
+/// Two changes with one number, neither judged by a removal, are refused as
+/// before; changes after them still count; and a removal settles them.
+#[test]
+fn a_fork_is_refused_as_before_until_a_removal_settles_it() {
+    let (mut owner, jordan) = with_jordan(3);
+    let mut reader = owner.clone();
+    let second = change_of(&jordan, 2, 2);
+    let other = instead(&second, 2, "Other", vec![title_op("Other")]);
+    assert!(matches!(
+        reader.apply(other.clone()),
+        Err(LogError::Fork { .. })
+    ));
+    assert_eq!(reader.change(second.id()), None);
+    let third = change_of(&jordan, 2, 3);
+    assert_eq!(reader.change(third.id()), Some(&third));
+    // Where only the other one came, the third doesn't follow it.
+    let only: Vec<Change> = written(&[&owner])
+        .into_iter()
+        .filter(|c| *c != second)
+        .chain([other.clone()])
+        .collect();
+    let log = reads(&only);
+    assert_eq!(
+        reason_of(&log, third.id()),
+        Some(format!("{}{}", refused::CHAIN, chains::why::PREV))
+    );
+    // The owner, who saw the real one, removes Jordan: it stands everywhere,
+    // where the fork was known before the removal too.
+    owner.revoke(actor(2), "Remove", T).unwrap();
+    let revoke = owner.changes().last().unwrap().clone();
+    reader.apply(revoke.clone()).unwrap();
+    assert_eq!(reader.change(second.id()), Some(&second));
+    assert_eq!(
+        normalized(&reader.project().budget),
+        normalized(&owner.project().budget)
+    );
+    let mut all = written(&[&owner]);
+    all.push(other.clone());
+    assert_eq!(
+        normalized(&reads_at_once(&all).project().budget),
+        normalized(&owner.project().budget)
+    );
+}
+
+/// A removed person given a role again goes on from where they were.
+#[test]
+fn a_person_let_back_in_goes_on_with_their_chain() {
+    let (mut owner, mut jordan) = with_jordan(2);
+    owner.revoke(actor(2), "Remove", T).unwrap();
+    // Made before hearing of it: left out.
+    try_edit(&mut jordan, |b| b.title = "Too late".into())
+        .unwrap()
+        .unwrap();
+    send(&jordan, &mut owner);
+    owner.grant(actor(2), Role::Editor, "Back", T).unwrap();
+    send(&owner, &mut jordan);
+    try_edit(&mut jordan, |b| b.title = "Back".into())
+        .unwrap()
+        .unwrap();
+    send(&jordan, &mut owner);
+    assert_eq!(owner.project().budget.title, "Back");
+    let mut all = written(&[&owner, &jordan]);
+    let mut rng = Rng::new(5);
+    for _ in 0..12 {
+        rng.shuffle(&mut all);
+        let log = reads(&all);
+        assert_eq!(log.project().budget.title, "Back");
+        assert_eq!(log.rejected().len(), 1);
+    }
+}
+
+/// A budget written by apps from before the chain, and by both at once.
+#[test]
+fn changes_from_before_the_chain_keep_working() {
+    let mut owner = keyed(adopt(1, &sample()), Some(1));
+    owner.write_unchained();
+    owner.grant(actor(2), Role::Editor, "Jordan", T).unwrap();
+    owner.grant(actor(3), Role::Editor, "Riley", T).unwrap();
+    let mut jordan = signed_follower(2, &owner, 2);
+    jordan.write_unchained();
+    let edit = |log: &mut Log, t: &str| {
+        try_edit(log, |b| b.title = t.into()).unwrap().unwrap();
+    };
+    edit(&mut jordan, "Old 1");
+    edit(&mut jordan, "Old 2");
+    send(&jordan, &mut owner);
+    // Opening it in this version adds a key and a name without chaining.
+    let mut riley = keyed(Log::new(actor(3), Ids::seeded(3)), Some(3));
+    deliver_all(&mut riley, &written(&[&owner]));
+    riley.publish_key("Key", T).unwrap().unwrap();
+    riley
+        .set_profile("Riley", "blue", "Name", T)
+        .unwrap()
+        .unwrap();
+    assert!(riley.changes().all(|c| c.chain.is_none()));
+    // The first edit does; Jordan, still on the old version, can't read it
+    // and writes on as before.
+    edit(&mut riley, "New 1");
+    assert!(riley.changes().last().unwrap().chain.is_some());
+    edit(&mut jordan, "Old 3");
+    // Then Jordan updates: the first chained change names the last old one.
+    let old_third = change_of(&jordan, 2, 3);
+    let mut updated = keyed(Log::new(actor(2), Ids::seeded(22)), Some(2));
+    deliver_all(&mut updated, &written(&[&owner, &jordan, &riley]));
+    assert!(updated.rejected().is_empty(), "{:?}", updated.rejected());
+    // What the app adds by itself is chained from here on.
+    updated
+        .set_profile("Jordan", "teal", "Name", T)
+        .unwrap()
+        .unwrap();
+    let c = change_of(&updated, 2, 4);
+    assert_eq!(
+        c.chain.as_ref().unwrap().prev,
+        Some(TestVerifier.hash(&old_third))
+    );
+    edit(&mut updated, "New 2");
+    // The owner updates too, and removes Jordan.
+    let mut owner2 = keyed(Log::new(actor(1), Ids::seeded(11)), Some(1));
+    let shared = written(&[&owner, &jordan, &riley, &updated]);
+    deliver_all(&mut owner2, &shared);
+    owner2.revoke(actor(2), "Remove", T).unwrap();
+    assert!(owner2.rejected().is_empty(), "{:?}", owner2.rejected());
+    let budget = normalized(&owner2.project().budget);
+    let mut all = written(&[&owner2]);
+    // Numbers from the chain's start on, and the last before it, are exact.
+    let exact = [3, 4, 5].map(|s| {
+        let c = change_of(&updated, 2, s);
+        instead(&c, 2, "Other", vec![title_op("Other")])
+    });
+    let mut rng = Rng::new(6);
+    for other in exact.iter().map(Some).chain([None]) {
+        for _ in 0..8 {
+            rng.shuffle(&mut all);
+            let mut given = all.clone();
+            if let Some(o) = other {
+                given.insert(rng.below(given.len() as u64) as usize, o.clone());
+            }
+            for log in [reads(&given), reads_at_once(&given)] {
+                assert_eq!(normalized(&log.project().budget), budget);
+                assert!(log.rejected().is_empty(), "{:?}", log.rejected());
+            }
+        }
+    }
+    // Earlier ones go by number, as they did.
+    let first = change_of(&updated, 2, 2);
+    let mut given = all.clone();
+    given.push(instead(&first, 2, "Other", vec![title_op("Other")]));
+    assert_eq!(reads_at_once(&given).change(first.id()), None);
+}
+
+/// Whoever chains their changes, or has seen chained ones, doesn't stop.
+#[test]
+fn a_change_that_leaves_the_chain_is_refused() {
+    let (owner, jordan) = with_jordan(2);
+    let why = |c: &Change| {
+        let mut log = owner.clone();
+        let _ = log.apply(c.clone());
+        reason_of(&log, c.id())
+    };
+    let next = forged(actor(2), 3, &jordan, vec![title_op("Next")]);
+    let signed = |mut c: Change| {
+        c.sig = Some(TestKey(2).sign(&c));
+        c
+    };
+    assert_eq!(why(&signed(next.clone())), None, "as an app would write it");
+    let said = |w: &str| Some(format!("{}{w}", refused::CHAIN));
+    let mut c = next.clone();
+    c.chain = None;
+    assert_eq!(why(&signed(c.clone())), said(chains::why::MISSING));
+    // Saying it had seen only the budget's first change.
+    c.deps = Frontier::new();
+    c.deps.advance(actor(1), 1);
+    assert_eq!(why(&signed(c)), said(chains::why::MISSING));
+    // Skipping one of its own, or naming none, or something else.
+    for prev in [
+        Some(TestVerifier.hash(&change_of(&jordan, 2, 1))),
+        None,
+        Some(method_core::log::ChangeHash([7; 32])),
+    ] {
+        let mut c = next.clone();
+        let chain = c.chain.as_mut().unwrap();
+        chain.prev = prev;
+        match prev {
+            Some(h) => chain.heads.insert(actor(2), h),
+            None => chain.heads.remove(&actor(2)),
+        };
+        assert_eq!(why(&signed(c)), said(chains::why::PREV), "{prev:?}");
+    }
+    // Naming someone it hadn't seen.
+    let mut c = next.clone();
+    let h = method_core::log::ChangeHash([7; 32]);
+    c.chain.as_mut().unwrap().heads.insert(actor(44), h);
+    assert_eq!(why(&signed(c)), said(chains::why::MALFORMED));
+}
+
+/// A budget that doesn't sign its changes doesn't take chained ones.
+#[test]
+fn an_unsigned_change_isnt_chained() {
+    let owner = keyed(adopt(1, &sample()), Some(1));
+    let mut c = forged(actor(2), 1, &owner, vec![title_op("x")]);
+    c.chain = owner.chain_for(actor(2), 1, &c.deps);
+    let mut log = owner.clone();
+    assert!(matches!(
+        log.apply(c),
+        Err(LogError::Chain { ref reason, .. }) if reason == chains::why::UNSIGNED
+    ));
+}
+
+/// Cancelling an invite keeps the claim the canceller had seen: a claim put
+/// in place of another change they had seen is not it.
+#[test]
+fn a_cancel_judges_the_exact_claim_it_had_seen() {
+    let (mut owner, _) = with_jordan(1);
+    owner
+        .grant(actor(2), Role::Comment, "Jordan comments", T)
+        .unwrap();
+    let inv = Uid(0xD1);
+    owner
+        .invite(inv, Role::Admin, EXPIRES, invite_key(70), "Invite", T)
+        .unwrap();
+    let mut jordan = keyed(Log::new(actor(2), Ids::seeded(2)), Some(2));
+    deliver_all(&mut jordan, &written(&[&owner]));
+    jordan
+        .set_profile("Jordan", "blue", "Name", T)
+        .unwrap()
+        .unwrap();
+    send(&jordan, &mut owner);
+    owner.cancel_invite(inv, "Cancel", T).unwrap();
+    // Jordan holds the link, and writes a claim where the name was.
+    let name = change_of(&jordan, 2, jordan.own_seq());
+    let claim = Op::Claim {
+        invite: inv,
+        proof: proof(70, inv, actor(2)),
+    };
+    let claim = instead(&name, 2, "Joined", vec![claim]);
+    let mut all = written(&[&owner]);
+    let without: Vec<Change> = all.iter().filter(|c| **c != name).cloned().collect();
+    all.push(claim.clone());
+    let mut rng = Rng::new(4);
+    for _ in 0..16 {
+        rng.shuffle(&mut all);
+        for log in [reads(&all), reads_at_once(&all)] {
+            assert_eq!(log.role_of(actor(2)), Role::Comment);
+            assert_eq!(log.change(name.id()), Some(&name));
+        }
+    }
+    // Where the name never came.
+    let log = reads(&[without, vec![claim]].concat());
+    assert_eq!(log.role_of(actor(2)), Role::Comment);
+    assert_eq!(
+        invite_reason(&log, name.id()).as_deref(),
+        Some(invites::why::CANCELLED)
+    );
+}
+
+/// The owner's first role names exactly what the owner had taken in.
+#[test]
+fn the_owners_first_role_keeps_the_changes_it_had_seen() {
+    let mut owner = keyed(adopt(1, &sample()), Some(1));
+    owner.publish_key_now("Key", T).unwrap().unwrap();
+    let mut jordan = signed_follower(2, &owner, 2);
+    for n in 0..2 {
+        try_edit(&mut jordan, |b| b.title = format!("Jordan {n}"))
+            .unwrap()
+            .unwrap();
+    }
+    send(&jordan, &mut owner);
+    owner.grant(actor(2), Role::Editor, "Jordan", T).unwrap();
+    let mine = change_of(&jordan, 2, 2);
+    let other = instead(&mine, 2, "Other", vec![title_op("Other")]);
+    let mut all = written(&[&owner]);
+    let without: Vec<Change> = all.iter().filter(|c| **c != mine).cloned().collect();
+    all.push(other.clone());
+    let mut rng = Rng::new(1);
+    for _ in 0..16 {
+        rng.shuffle(&mut all);
+        for log in [reads(&all), reads_at_once(&all)] {
+            assert_eq!(log.change(mine.id()), Some(&mine));
+        }
+    }
+    // Where the real one never came, the other isn't taken for it.
+    let log = reads(&[without, vec![other]].concat());
+    assert_eq!(log.change(mine.id()), None);
+}
+
+/// Members who sign second changes under their own numbers, before and after
+/// they are removed, old and new apps, forgeries and late arrivals: every
+/// computer ends with the same budget, and where a person was removed once
+/// with everything of theirs seen, all of it stands.
+#[test]
+fn forks_removals_and_mixed_formats_converge_in_any_order() {
+    let (mut doubled, mut cut) = (0, 0);
+    for seed in 0..32u64 {
+        let mut rng = Rng::new(1000 + seed);
+        let mut owner = keyed(adopt(1, &sample()), Some(1));
+        let mixed = rng.chance(60);
+        if mixed {
+            owner.write_unchained();
+        }
+        for n in 2..=4u8 {
+            owner.grant(actor(n), Role::Editor, "Edits", T).unwrap();
+        }
+        let mut logs = vec![owner.clone()];
+        for n in 2..=4u8 {
+            let mut l = signed_follower(n, &owner, n);
+            if mixed && rng.chance(60) {
+                l.write_unchained();
+            }
+            logs.push(l);
+        }
+        let mut extra: Vec<Change> = Vec::new();
+        for round in 0..4 {
+            for (i, log) in logs.iter_mut().enumerate() {
+                // Someone updates: the same history, read afresh.
+                if round == 1 {
+                    let mut fresh = keyed(
+                        Log::new(log.actor(), Ids::seeded(seed * 10 + i as u64)),
+                        Some(i as u8 + 1),
+                    );
+                    deliver_all(&mut fresh, &written(&[log]));
+                    *log = fresh;
+                }
+                for _ in 0..2 {
+                    let p = log.project();
+                    let mut after = p.budget.clone();
+                    let (label, hints) = random_edit(&mut rng, &mut after, i as u8 + 1);
+                    match log.record(&p, &after, &hints, &label, T) {
+                        Ok(_) | Err(LogError::NotAllowed { .. }) => {}
+                        Err(e) => panic!("seed {seed}: {label}: {e}"),
+                    }
+                }
+                if i == 0 && rng.chance(50) {
+                    let who = actor(*rng.pick(&[2u8, 3, 4]));
+                    if log.removed(who) {
+                        log.grant(who, Role::Editor, "Back", T).unwrap();
+                    } else {
+                        log.revoke(who, "Remove", T).unwrap();
+                    }
+                }
+            }
+            // A second change under one of a member's own numbers, with their
+            // key, now and then unchained or with links that lead nowhere;
+            // or a forgery without it.
+            for n in 2..=4u8 {
+                if rng.chance(45) {
+                    let own: Vec<Change> = logs[n as usize - 1]
+                        .changes()
+                        .filter(|c| c.actor == actor(n) && c.key().is_none())
+                        .cloned()
+                        .collect();
+                    if own.is_empty() {
+                        continue;
+                    }
+                    let mut c = rng.pick(&own).clone();
+                    match rng.below(4) {
+                        0 => c.chain = None,
+                        1 => {
+                            if let Some(l) = c.chain.as_mut() {
+                                let h = method_core::log::ChangeHash([9; 32]);
+                                l.prev = Some(h);
+                                l.heads.insert(c.actor, h);
+                            }
+                        }
+                        _ => {}
+                    }
+                    let k = if rng.chance(80) { n } else { 99 };
+                    let title = format!("Second {round} {n}");
+                    extra.push(instead(&c, k, "Second", vec![title_op(&title)]));
+                }
+            }
+            let mut all = written(&logs.iter().collect::<Vec<_>>());
+            all.extend(extra.iter().cloned());
+            for log in logs.iter_mut() {
+                let mut missing = all.clone();
+                rng.shuffle(&mut missing);
+                if rng.chance(40) {
+                    missing.truncate(missing.len() * 2 / 3);
+                }
+                // Old apps can't read chained changes: only new ones here.
+                for c in missing {
+                    let _ = log.apply(c);
+                }
+            }
+        }
+        let mut all = written(&logs.iter().collect::<Vec<_>>());
+        for l in &logs {
+            all.extend(l.forks().iter().map(|(c, _)| c.clone()));
+        }
+        all.extend(extra.iter().cloned());
+        for _ in 0..2 {
+            for log in logs.iter_mut() {
+                rng.shuffle(&mut all);
+                deliver_all(log, &all);
+            }
+        }
+        let mut readers = Vec::new();
+        for _ in 0..3 {
+            rng.shuffle(&mut all);
+            readers.push(reads(&all));
+            readers.push(reads_at_once(&all));
+        }
+        let (fakes, reals): (Vec<Change>, Vec<Change>) =
+            all.iter().cloned().partition(|c| extra.contains(c));
+        readers.push(reads(&[fakes.clone(), reals.clone()].concat()));
+        readers.push(reads(&[reals, fakes].concat()));
+        let applied = |l: &Log| -> BTreeSet<String> {
+            l.changes().map(|c| TestVerifier.hash(c).hex()).collect()
+        };
+        let first = &readers[0];
+        for (n, log) in logs.iter().chain(&readers).enumerate() {
+            assert!(log.pending().is_empty(), "seed {seed} log {n}");
+            assert_eq!(log.frontier(), first.frontier(), "seed {seed} log {n}");
+            assert_eq!(applied(log), applied(first), "seed {seed} log {n}");
+            assert_eq!(
+                normalized(&log.project().budget),
+                normalized(&first.project().budget),
+                "seed {seed} log {n}"
+            );
+            assert_eq!(log.members(), first.members(), "seed {seed} log {n}");
+        }
+        let why = |w: &str| first.forks().iter().filter(|(_, r)| r == w).count();
+        doubled += why(method_core::log::FORK_SECOND);
+        cut += why(method_core::log::FORK_REPLACED);
+    }
+    assert!(doubled > 5, "forks left standing: {doubled}");
+    assert!(cut > 5, "second changes that lost their place: {cut}");
 }

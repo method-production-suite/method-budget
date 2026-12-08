@@ -216,6 +216,7 @@ fn roles_travel_through_the_folder() {
             field: method_core::log::Field::Title,
             value: Value::text("Forged"),
         }],
+        chain: None,
         sig: None,
     };
     jordan.dir.write_segment(&[forged]).unwrap();
@@ -265,6 +266,7 @@ fn a_forged_first_change_in_the_folder_never_takes_the_budget() {
             role: Role::Admin,
             key: None,
         }],
+        chain: None,
         sig: None,
     };
     alex.dir.write_segment(&[forged]).unwrap();
@@ -602,6 +604,8 @@ fn the_first_role_starts_signing_and_raises_the_log_format_to_3() {
     write_budget(&path, &sample());
     let mut alex = log::init(&path, actor(1), Ids::seeded(1), T).unwrap();
     let alex_key = keyed(&mut alex.log, 1);
+    // As 0.8.0 wrote it, before changes were chained.
+    alex.log.write_unchained();
     // Edits before any role are not signed, and the format stays 1.
     let p = alex.log.project();
     let mut after = p.budget.clone();
@@ -728,6 +732,7 @@ fn changes_altered_or_unsigned_in_the_folder_are_kept_aside() {
             field: Field::Title,
             value: Value::text("Unsigned"),
         }],
+        chain: None,
         sig: None,
     };
     jordan.dir.write_segment(&[unsigned]).unwrap();
@@ -877,8 +882,10 @@ fn a_key_in_a_persons_name_that_isnt_theirs_stops_their_programs() {
         ops: vec![Op::Key {
             key: theirs.public(),
         }],
+        chain: None,
         sig: None,
     };
+    taken.chain = alex.log.chain_for(taken.actor, taken.seq, &taken.deps);
     taken.sig = Some(theirs.sign(&taken));
     alex.dir.write_segment(&[taken]).unwrap();
 
@@ -966,6 +973,7 @@ fn the_owner_starts_a_budget_again_after_a_key_is_planted() {
         ops: vec![Op::Key {
             key: theirs.public(),
         }],
+        chain: None,
         sig: None,
     };
     planted.sig = Some(theirs.sign(&planted));
@@ -1191,6 +1199,7 @@ fn a_genuine_start_again_joins_silently_where_the_real_key_was_known() {
         ops: vec![Op::Key {
             key: theirs.public(),
         }],
+        chain: None,
         sig: None,
     };
     planted.sig = Some(theirs.sign(&planted));
@@ -1245,6 +1254,8 @@ fn an_invite_raises_the_log_format_to_4_and_a_newcomer_joins_with_it() {
     write_budget(&path, &sample());
     let mut alex = log::init(&path, actor(1), Ids::seeded(1), T).unwrap();
     keyed(&mut alex.log, 1);
+    // As 0.8.0 wrote it, before changes were chained.
+    alex.log.write_unchained();
     alex.log
         .grant(actor(2), Role::Editor, "Jordan edits", T)
         .unwrap();
@@ -1281,6 +1292,7 @@ fn an_invite_raises_the_log_format_to_4_and_a_newcomer_joins_with_it() {
     let (mut riley, report) = log::open(&path, actor(6), Ids::seeded(6)).unwrap();
     assert!(report.rejected.is_empty(), "{:?}", report.rejected);
     keyed(&mut riley.log, 6);
+    riley.log.write_unchained();
     assert_eq!(riley.log.role_of(actor(6)), Role::ReadOnly);
     riley
         .log
@@ -1325,11 +1337,11 @@ fn an_invite_raises_the_log_format_to_4_and_a_newcomer_joins_with_it() {
         panic!("a folder newer than this program reads was opened");
     };
     assert!(
-        err.0.contains("newer than this program reads (5)"),
+        err.0.contains("newer than this program reads (6)"),
         "{}",
         err.0
     );
-    assert_eq!(log::LOG_FORMAT_VERSION, log::LOG_FORMAT_KEYED);
+    assert_eq!(log::LOG_FORMAT_VERSION, log::LOG_FORMAT_CHAINED);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -1379,4 +1391,221 @@ fn opening_a_folder_settles_every_claim_with_one_fold() {
         .changes()
         .all(|c| c.actor != actor(1) || c.seq < 2));
     fs::remove_dir_all(&root).unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// Chained changes (decisions.md, entry 104)
+
+/// Every file in the shared folder, with its bytes.
+fn folder_files(dir: &LogDir) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![dir.root().to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap().flatten() {
+            if e.path().is_dir() {
+                stack.push(e.path());
+            } else {
+                out.insert(e.path(), fs::read(e.path()).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// A budget shared by 0.10.0: the owner and Jordan (an editor) have keys and
+/// names in, format 5.
+fn shared_by_0_10(dir: &std::path::Path) -> (PathBuf, log::Shared, log::Shared) {
+    use method_core::log::Role;
+    let path = dir.join("Feature.mthd");
+    write_budget(&path, &sample());
+    let mut alex = log::init(&path, actor(1), Ids::seeded(1), T).unwrap();
+    keyed(&mut alex.log, 1);
+    alex.log.write_unchained();
+    alex.log
+        .grant(actor(2), Role::Editor, "Jordan edits", T)
+        .unwrap();
+    alex.log.set_profile("Alex", "blue", "Name", T).unwrap();
+    log::flush(&alex.log, &alex.dir).unwrap();
+    let (mut jordan, _) = log::open_in(&path, actor(2), Ids::seeded(2), None).unwrap();
+    keyed(&mut jordan.log, 2);
+    jordan.log.write_unchained();
+    jordan.log.publish_key("Key", T).unwrap().unwrap();
+    jordan.log.set_profile("Jordan", "teal", "Name", T).unwrap();
+    set_title(&mut jordan, "Old");
+    log::flush(&jordan.log, &jordan.dir).unwrap();
+    let (mut alex, _) = log::open_in(&path, actor(1), Ids::seeded(11), None).unwrap();
+    keyed(&mut alex.log, 1);
+    (path, alex, jordan)
+}
+
+fn set_title(s: &mut log::Shared, title: &str) {
+    let p = s.log.project();
+    let mut after = p.budget.clone();
+    after.title = title.into();
+    s.log.record(&p, &after, &[], "Title", T).unwrap().unwrap();
+}
+
+#[test]
+fn opening_an_older_shared_budget_leaves_its_format_and_editing_it_raises_it() {
+    let dir = temp_dir("chain-upgrade");
+    let (path, mut alex, _) = shared_by_0_10(&dir);
+    assert_eq!(info_version(&alex.dir), 5);
+    let before = folder_files(&alex.dir);
+    // What opening it does: a key and a name if they are missing, a seal.
+    alex.log.publish_key("Key", T).unwrap();
+    alex.log.set_profile("Alex", "blue", "Name", T).unwrap();
+    alex.log.seal_invites(0, T);
+    log::flush(&alex.log, &alex.dir).unwrap();
+    assert_eq!(folder_files(&alex.dir), before, "nothing written");
+    // A name that changed is written as before.
+    alex.log.set_profile("Alex K", "blue", "Name", T).unwrap();
+    let seg = log::flush(&alex.log, &alex.dir).unwrap().unwrap();
+    assert_eq!((info_version(&alex.dir), header_format(&seg)), (5, 5));
+    // An edit is chained, and older programs refuse the folder from then on.
+    set_title(&mut alex, "New");
+    let seg = log::flush(&alex.log, &alex.dir).unwrap().unwrap();
+    assert_eq!((info_version(&alex.dir), header_format(&seg)), (6, 6));
+    let line = fs::read_to_string(&seg).unwrap();
+    let v: serde_json::Value = serde_json::from_str(line.lines().nth(1).unwrap()).unwrap();
+    assert_eq!(v["prev"].as_str().unwrap().len(), 64);
+    let heads = v["heads"].as_object().unwrap();
+    let deps = v["deps"].as_object().unwrap();
+    assert!(heads.keys().eq(deps.keys()), "{v}");
+    // Every other file is as it was.
+    let after = folder_files(&alex.dir);
+    for (p, bytes) in before {
+        if !p.ends_with("budget.json") {
+            assert_eq!(after[&p], bytes, "{}", p.display());
+        }
+    }
+    let (reader, report) = log::open_in(&path, actor(9), Ids::seeded(9), None).unwrap();
+    assert!(report.rejected.is_empty(), "{:?}", report.rejected);
+    assert_eq!(reader.log.project().budget.title, "New");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Someone still has the old version open when the first chained change is
+/// written, goes on editing, and then updates.
+#[test]
+fn old_and_new_versions_in_one_folder_come_together() {
+    let dir = temp_dir("chain-mixed");
+    let (path, mut alex, mut jordan) = shared_by_0_10(&dir);
+    set_title(&mut alex, "New");
+    log::flush(&alex.log, &alex.dir).unwrap();
+    row_edit(&mut jordan, 321);
+    log::flush(&jordan.log, &jordan.dir).unwrap();
+    let (mut updated, report) = log::open_in(&path, actor(2), Ids::seeded(22), None).unwrap();
+    assert!(report.rejected.is_empty(), "{:?}", report.rejected);
+    keyed(&mut updated.log, 2);
+    row_edit(&mut updated, 322);
+    log::flush(&updated.log, &updated.dir).unwrap();
+    let want = updated.log.project().budget;
+    assert_eq!(want.title, "New");
+    // Rolled into one segment, it reads the same.
+    for rolled in [false, true] {
+        if rolled {
+            updated.dir.roll(actor(2)).unwrap().unwrap();
+        }
+        let (reader, report) = log::open_in(&path, actor(9), Ids::seeded(9), None).unwrap();
+        assert!(report.rejected.is_empty(), "{:?}", report.rejected);
+        assert_eq!(reader.log.project().budget, want);
+        assert_eq!(reader.log.frontier(), updated.log.frontier());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn row_edit(s: &mut log::Shared, rate: i64) {
+    let p = s.log.project();
+    let mut after = p.budget.clone();
+    row_rate(&mut after, 0, rate);
+    s.log.record(&p, &after, &[], "Rate", T).unwrap().unwrap();
+}
+
+/// A removal through the folder, with real signatures: the file holding the
+/// last change the remover had seen replaced by another, signed.
+#[test]
+fn a_removal_keeps_what_the_remover_saw_through_the_folder() {
+    use method_core::log::{Change, Op, Signer, Uid, Value};
+    let dir = temp_dir("chain-removal");
+    let (path, mut alex, _) = shared_by_0_10(&dir);
+    let (mut jordan, _) = log::open_in(&path, actor(2), Ids::seeded(23), None).unwrap();
+    keyed(&mut jordan.log, 2);
+    for rate in [501, 502, 503] {
+        row_edit(&mut jordan, rate);
+        log::flush(&jordan.log, &jordan.dir).unwrap();
+    }
+    log::load(&mut alex.log, &alex.dir);
+    alex.log.revoke(actor(2), "Remove", T).unwrap();
+    log::flush(&alex.log, &alex.dir).unwrap();
+    let want = alex.log.project().budget;
+
+    let last = jordan.log.changes().last().unwrap().clone();
+    let mut other = Change {
+        ops: vec![Op::Set {
+            entity: Uid::ROOT,
+            field: method_core::log::Field::Title,
+            value: Value::text("Other"),
+        }],
+        sig: None,
+        ..last.clone()
+    };
+    other.sig = Some(log::sign::KeyPair::from_seed([2; 32]).sign(&other));
+    alex.dir.write_segment(&[other.clone()]).unwrap();
+    // A newcomer, who can't get the real one, leaves the other out.
+    let (mut reader, _) = log::open_in(&path, actor(9), Ids::seeded(9), None).unwrap();
+    assert_eq!(reader.log.change(last.id()), None);
+    assert_ne!(reader.log.project().budget.title, "Other");
+    assert!(reader.log.removed(actor(2)));
+    // Someone who has the real one keeps it.
+    log::load(&mut alex.log, &alex.dir);
+    assert_eq!(alex.log.change(last.id()), Some(&last));
+    assert_eq!(alex.log.project().budget, want);
+    // And when the real one is back, so is everything.
+    alex.dir.write_segment(&[last.clone()]).unwrap();
+    log::load(&mut reader.log, &reader.dir);
+    assert_eq!(reader.log.project().budget, want);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// What a change is named by is the same on the computer that made it and on
+/// one that read it, the budget's unsigned first change included.
+#[test]
+fn a_changes_hash_is_the_same_once_read_back() {
+    let dir = temp_dir("chain-hash");
+    let path = dir.join("Feature.mthd");
+    let field_station = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/field-station/field-station.mthd"
+    );
+    let budget = method_format::from_str(&fs::read_to_string(field_station).unwrap()).unwrap();
+    write_budget(&path, &budget);
+    let mut alex = log::init(&path, actor(1), Ids::seeded(1), T).unwrap();
+    keyed(&mut alex.log, 1);
+    alex.log
+        .grant(actor(2), method_core::log::Role::Editor, "Edits", T)
+        .unwrap();
+    set_title(&mut alex, "New");
+    log::flush(&alex.log, &alex.dir).unwrap();
+    for c in alex.log.changes() {
+        let mut read = c.clone();
+        for _ in 0..3 {
+            read = log::change_from_json(&log::change_to_json(&read)).unwrap();
+            assert_eq!(log::change_hash(&read), log::change_hash(c), "{}", c.id());
+        }
+        if c.chain.is_some() {
+            let text = log::change_to_json(c);
+            assert_eq!(log::change_from_json(&text).unwrap(), *c);
+        }
+    }
+    let (_, report) = log::open_in(&path, actor(9), Ids::seeded(9), None).unwrap();
+    assert!(report.rejected.is_empty(), "{:?}", report.rejected);
+    // Hashes that can't be read, or fields nobody writes, are refused.
+    let text = log::change_to_json(alex.log.changes().last().unwrap());
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for bad in ["", "00", "zz"] {
+        let mut v = v.clone();
+        v["prev"] = bad.into();
+        assert!(log::change_from_json(&v.to_string()).is_err(), "{bad}");
+    }
+    let _ = fs::remove_dir_all(&dir);
 }

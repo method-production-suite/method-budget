@@ -610,6 +610,7 @@ fn refused_changes_are_shown_with_who_when_and_what() {
             field: method_core::log::Field::Title,
             value: method_core::log::Value::text("Forged"),
         }],
+        chain: None,
         sig: None,
     };
     method_format::log::LogDir::at(sh.folder())
@@ -896,11 +897,11 @@ fn changes_are_signed_from_the_first_role_and_the_lists_say_so() {
     // The first change, made before signing, isn't.
     let all = alex.shared().unwrap().activity(500);
     assert!(!all.last().unwrap().signed);
-    // The file says so: format 5, since each person's signed name and the
-    // roles tied to keys come with signing (decisions.md, entry 103).
+    // The file says so: format 6, since signed changes are chained
+    // (decisions.md, entry 104).
     let dir = alex.shared().unwrap().folder().to_path_buf();
     let info = std::fs::read_to_string(dir.join("budget.json")).unwrap();
-    assert!(info.contains("\"version\": 5"), "{info}");
+    assert!(info.contains("\"version\": 6"), "{info}");
 }
 
 #[test]
@@ -997,8 +998,12 @@ fn plant_key(s: &Session, who: ActorId) {
         ops: vec![Op::Key {
             key: theirs.public(),
         }],
+        chain: None,
         sig: None,
     };
+    if sh.log().changes().any(|c| c.chain.is_some()) {
+        c.chain = sh.log().chain_for(c.actor, c.seq, &c.deps);
+    }
     c.sig = Some(theirs.sign(&c));
     method_format::log::LogDir::at(sh.folder())
         .write_segment(&[c])
@@ -1111,6 +1116,7 @@ fn the_owner_starts_again_and_a_member_reopens_to_join() {
         ops: vec![Op::Key {
             key: theirs.public(),
         }],
+        chain: None,
         sig: None,
     };
     planted.sig = Some(theirs.sign(&planted));
@@ -1361,6 +1367,7 @@ fn a_request_under_a_members_name_is_flagged() {
         time: "2026-11-20T00:00:00Z".into(),
         label: "planted".into(),
         ops: vec![],
+        chain: None,
         sig: None,
     };
     dir.write_segment(&[refused]).unwrap();
@@ -1457,8 +1464,10 @@ fn a_requests_code_comes_from_the_key() {
         ops: vec![Op::Key {
             key: theirs.public(),
         }],
+        chain: None,
         sig: None,
     };
+    planted.chain = log.chain_for(stranger, 1, &planted.deps);
     planted.sig = Some(theirs.sign(&planted));
     dir.write_segment(&[planted]).unwrap();
     tick_at(&mut alex, 120);
@@ -1819,9 +1828,9 @@ fn an_invite_link_lets_someone_new_join_with_its_role_once() {
     assert!(text.contains(r#""op":"invite""#));
     assert!(!text.contains(&base64url(&link.secret)));
     assert!(!text.contains(&method_core::log::ids::hex(&link.secret)));
-    // Format 5: signed names and roles tied to keys (decisions.md, entry 103).
+    // Format 6: signed changes are chained (decisions.md, entry 104).
     let info = std::fs::read_to_string(folder.join("budget.json")).unwrap();
-    assert!(info.contains("\"version\": 5"), "{info}");
+    assert!(info.contains("\"version\": 6"), "{info}");
 
     // Riley opens the budget in their copy of the folder and joins from the
     // link: the role it gives, nothing more.
@@ -1932,4 +1941,201 @@ fn an_invite_link_lets_someone_new_join_with_its_role_once() {
     let e = riley.shared_mut().unwrap().join_invite(&wrong).unwrap_err();
     assert!(e.contains("different shared budget"), "{e}");
     assert!(!e.contains('\u{2014}') && !e.contains('!'), "{e}");
+}
+
+// ---------------------------------------------------------------------------
+// The owner's key in an invite link (decisions.md, entry 105)
+
+const NOT_THE_OWNER: &str =
+    "This budget\u{2019}s owner isn\u{2019}t the one the link names. Ask whoever sent it.";
+
+/// `signed_sessions` with the owner's keys remembered, and an invite link
+/// Alex, the owner, made: the folder, Alex's and Jordan's sessions, the link.
+fn invited() -> (
+    PathBuf,
+    Session,
+    Session,
+    method_app::invite_link::InviteLink,
+) {
+    let (path, mut alex, mut jordan) = two_sessions();
+    let dir = path.parent().unwrap().to_path_buf();
+    for (s, name, k) in [(&mut alex, "alex", 1), (&mut jordan, "jordan", 2)] {
+        let sh = s.shared_mut().unwrap();
+        sh.set_owner_keys_dir(Some(dir.join(format!("keys-{name}"))));
+        sh.use_key(key(k)).unwrap();
+    }
+    let made = alex
+        .shared_mut()
+        .unwrap()
+        .create_invite("editor", &[], 7)
+        .unwrap();
+    exchange(&mut alex, &mut jordan);
+    let link = method_app::invite_link::InviteLink::parse(&made.link).unwrap();
+    // The first invite put the owner's key in, and its link names it.
+    assert_eq!(link.owner, Some(key(1).public()));
+    (path, alex, jordan, link)
+}
+
+/// Riley's computer opening the budget for `link`, as File > Join from Link…
+/// does: the link's key remembered before the folder is read.
+fn riley_joining(path: &std::path::Path, link: &method_app::invite_link::InviteLink) -> Session {
+    use method_format::log;
+    let keys = path.parent().unwrap().join("keys-riley");
+    let info = log::LogDir::for_budget(path).info().unwrap();
+    if let Some(k) = link.owner {
+        log::expect_owner_key(&keys, path, &info, RILEY, k, "2026-12-08T00:00:00Z").unwrap();
+    }
+    let mut s = Session::open(path).unwrap();
+    s.join_shared(RILEY, person("Riley", "green")).unwrap();
+    let sh = s.shared_mut().unwrap();
+    sh.set_owner_keys_dir(Some(keys));
+    sh.reopen().unwrap();
+    sh.use_key(key(6)).unwrap();
+    s
+}
+
+#[test]
+fn a_link_naming_the_owners_key_joins_and_remembers_it() {
+    let (path, mut alex, _jordan, link) = invited();
+    let mut riley = riley_joining(&path, &link);
+    let sh = riley.shared_mut().unwrap();
+    assert_eq!(sh.log().owner_key_pin(), link.owner);
+    sh.join_invite(&link).unwrap();
+    assert_eq!(sh.role().key(), "editor");
+    tick_at(&mut alex, 30);
+    let st = alex.shared().unwrap().status(Instant::now());
+    assert_eq!(st.invites[0].state, "used");
+}
+
+#[test]
+fn a_link_naming_another_key_is_refused_and_nothing_is_written() {
+    let (path, _alex, _jordan, mut link) = invited();
+    link.owner = Some(key(9).public());
+    let mut riley = riley_joining(&path, &link);
+    let sh = riley.shared_mut().unwrap();
+    assert_eq!(sh.join_invite(&link).unwrap_err(), NOT_THE_OWNER);
+    assert!(
+        sh.owner_key_warning().is_some(),
+        "Trust the New Key is there"
+    );
+    assert_eq!(sh.log().own_seq(), 0, "nothing of Riley's is written");
+    // Again, with the budget open already.
+    assert_eq!(sh.join_invite(&link).unwrap_err(), NOT_THE_OWNER);
+
+    // A computer that remembers the owner's key already keeps it.
+    use method_format::log;
+    let keys = path.parent().unwrap().join("keys-jordan");
+    let info = log::LogDir::for_budget(&path).info().unwrap();
+    let at = "2026-12-08T00:00:00Z";
+    let e = log::expect_owner_key(&keys, &path, &info, MORGAN, key(9).public(), at);
+    assert_eq!(e.unwrap_err().0, NOT_THE_OWNER);
+    assert_eq!(
+        log::remembered_owner_key(&keys, &info),
+        Some(key(1).public())
+    );
+    // The owner's own computer remembers nothing from a link.
+    let own = path.parent().unwrap().join("keys-owner");
+    log::expect_owner_key(&own, &path, &info, ALEX, key(9).public(), at).unwrap();
+    assert_eq!(log::remembered_owner_key(&own, &info), None);
+}
+
+#[test]
+fn a_link_without_the_owners_key_joins_as_before() {
+    let (path, _alex, _jordan, mut link) = invited();
+    link.owner = None;
+    let mut riley = riley_joining(&path, &link);
+    riley.shared_mut().unwrap().join_invite(&link).unwrap();
+    assert_eq!(riley.shared().unwrap().role().key(), "editor");
+}
+
+/// The link was made while the owner had another key: refused until the
+/// person, having asked, trusts the one in the budget.
+#[test]
+fn a_link_from_before_the_owner_moved_joins_once_the_new_key_is_trusted() {
+    let (path, _alex, _jordan, mut link) = invited();
+    link.owner = Some(key(9).public());
+    let mut riley = riley_joining(&path, &link);
+    let sh = riley.shared_mut().unwrap();
+    assert_eq!(sh.join_invite(&link).unwrap_err(), NOT_THE_OWNER);
+    sh.trust_owner_key().unwrap();
+    assert_eq!(sh.log().owner_key_pin(), Some(key(1).public()));
+    sh.join_invite(&link).unwrap();
+    assert_eq!(sh.role().key(), "editor");
+    // Trusting one key is no reason to take another.
+    use method_format::log;
+    let keys = path.parent().unwrap().join("keys-riley");
+    let info = log::LogDir::for_budget(&path).info().unwrap();
+    assert_eq!(log::trusted_owner_key(&keys, &info), Some(key(1).public()));
+}
+
+/// A budget that holds the invite but no key of the owner's isn't the one a
+/// link naming that key was made for.
+#[test]
+fn a_link_naming_a_key_is_refused_where_the_owner_has_none() {
+    use method_core::log::Ids;
+    use method_format::log;
+    let (path, _alex, _jordan, link) = invited();
+    // The same budget started over without signing, the invite copied in,
+    // under the same id.
+    let root = log::LogDir::for_budget(&path).root().to_path_buf();
+    let id = log::LogDir::for_budget(&path).info().unwrap().budget_id;
+    std::fs::remove_dir_all(&root).unwrap();
+    let mut fake = log::init(&path, ALEX, Ids::seeded(4), "2026-12-08T00:00:00Z").unwrap();
+    fake.log
+        .invite(
+            link.invite,
+            method_core::log::Role::Editor,
+            "2099-01-01T00:00:00Z",
+            log::sign::invite_key(&link.secret),
+            "Invite",
+            "2026-12-08T00:00:00Z",
+        )
+        .unwrap();
+    log::flush(&fake.log, &fake.dir).unwrap();
+    let info = root.join("budget.json");
+    let text = std::fs::read_to_string(&info).unwrap();
+    std::fs::write(&info, text.replace(&fake.info.budget_id, &id)).unwrap();
+    let mut riley = riley_joining(&path, &link);
+    let sh = riley.shared_mut().unwrap();
+    assert_eq!(sh.join_invite(&link).unwrap_err(), NOT_THE_OWNER);
+    assert!(sh.role().reads_only());
+}
+
+/// Opening a budget shared by 0.10.0 leaves its history format alone, the
+/// newcomer's key and name included; the first edit raises it (decisions.md,
+/// entry 104).
+#[test]
+fn opening_a_budget_from_before_the_chain_doesnt_raise_its_format() {
+    use method_core::log::{Ids, Role};
+    use method_format::log;
+    let (path, alex, jordan) = two_sessions();
+    drop((alex, jordan));
+    let version = || {
+        let text =
+            std::fs::read_to_string(log::LogDir::for_budget(&path).root().join("budget.json"))
+                .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v["version"].as_u64().unwrap()
+    };
+    let (mut old, _) = log::open_in(&path, ALEX, Ids::seeded(5), None).unwrap();
+    old.log.set_signer(key(1));
+    old.log.write_unchained();
+    let at = "2026-12-08T00:00:00Z";
+    old.log.grant(JORDAN, Role::Editor, "Edits", at).unwrap();
+    old.log.set_profile("Alex Kim", "blue", "Name", at).unwrap();
+    log::flush(&old.log, &old.dir).unwrap();
+    assert_eq!(version(), 5);
+
+    // Jordan's computer opens it in this version: its key and name go in.
+    let mut jordan = newcomer(&path, JORDAN, "Jordan Lee", 2);
+    for n in 1..4 {
+        tick_at(&mut jordan, n * 30);
+    }
+    jordan.shared_mut().unwrap().flush_all();
+    assert!(jordan.shared().unwrap().log().own_seq() >= 2);
+    assert_eq!(version(), 5);
+    let line = first_line(&jordan, "50-01");
+    jordan.set_detail_field(line, "rate", "777").unwrap();
+    jordan.shared_mut().unwrap().flush_all();
+    assert_eq!(version(), 6);
 }

@@ -20,6 +20,7 @@
 
 pub mod access;
 pub mod capture;
+pub mod chain;
 pub mod clock;
 pub mod formula;
 pub mod hash;
@@ -41,6 +42,7 @@ use std::sync::Arc;
 
 pub use access::{may_give, Bounds, Refusal, Role};
 pub use capture::Hint;
+pub use chain::{Chain, Chains, ChangeHash};
 pub use clock::{ChangeId, Frontier, Stamp};
 pub use ids::{ActorId, Ids, Uid};
 pub use op::{Change, Field, Kind, ListKey, ListName, Member, Op, Placement, Value};
@@ -90,6 +92,9 @@ pub enum LogError {
     /// A claim of an invite that doesn't stand (decisions.md, entry 97):
     /// `reason` is one of [`invite::why`]. Kept aside and listed.
     Invite { id: ChangeId, reason: String },
+    /// The change doesn't follow the changes it should (decisions.md, entry
+    /// 104): `reason` is one of [`chain::why`]. Kept aside and listed.
+    Chain { id: ChangeId, reason: String },
 }
 
 /// Why a change is in [`Log::forks`]: it doesn't pass, and the change with
@@ -120,6 +125,8 @@ pub mod refused {
     pub const INVITE: &str = "invite: ";
     /// Two changes that both pass claim one number.
     pub const FORK: &str = "fork: ";
+    /// A change that doesn't follow the ones it should ([`super::chain`]).
+    pub const CHAIN: &str = "chain: ";
     /// A Lamport clock too far above its dependencies' ([`MAX_CLOCK_STEP`]).
     pub const CLOCK: &str = "clock: ";
 }
@@ -150,6 +157,9 @@ impl fmt::Display for LogError {
             }
             LogError::Invite { id, reason } => {
                 write!(f, "change {id} doesn't take up its invite: {reason}")
+            }
+            LogError::Chain { id, reason } => {
+                write!(f, "change {id} is out of place: {reason}")
             }
         }
     }
@@ -210,6 +220,16 @@ pub struct Log {
     holding_folds: bool,
     /// A contest is waiting for that fold.
     fold_due: bool,
+    /// Every change taken in, by number and hash (decisions.md, entry 104).
+    chains: Chains,
+    /// The hash of each change applied.
+    hashes: BTreeMap<ChangeId, ChangeHash>,
+    /// Each actor's first chained change applied.
+    chained: BTreeMap<ActorId, u64>,
+    /// While everything is folded again: every change is in `chains` already.
+    folding: bool,
+    /// Never chains this actor's changes ([`Log::write_unchained`]).
+    unchained: bool,
 }
 
 impl fmt::Debug for Log {
@@ -247,6 +267,11 @@ impl Log {
             seen_lamport: 0,
             holding_folds: false,
             fold_due: false,
+            chains: Chains::default(),
+            hashes: BTreeMap::new(),
+            chained: BTreeMap::new(),
+            folding: false,
+            unchained: false,
         }
     }
 
@@ -306,12 +331,32 @@ impl Log {
     /// Checks signatures with `verifier` from now on.
     pub fn set_verifier(&mut self, verifier: Arc<dyn Verifier>) {
         self.verifier = Some(verifier);
+        // What was taken in before there was anything to hash with.
+        let taken: Vec<Change> = self
+            .changes
+            .values()
+            .chain(self.rejected.iter().chain(&self.forks).map(|(c, _)| c))
+            .cloned()
+            .collect();
+        for c in taken {
+            if let (Some(hash), true) = (self.note_hash(&c), self.changes.get(&c.id()) == Some(&c))
+            {
+                self.hashes.insert(c.id(), hash);
+            }
+        }
     }
 
     /// Signs this actor's changes with `signer` from now on, publishing its
     /// key with the first change that needs it.
     pub fn set_signer(&mut self, signer: Arc<dyn Signer>) {
         self.signer = Some(signer);
+    }
+
+    /// Writes this actor's changes as an app from before the chain does
+    /// (Method Budget 0.10.0 and older), for tests of budgets they wrote.
+    #[doc(hidden)]
+    pub fn write_unchained(&mut self) {
+        self.unchained = true;
     }
 
     /// This computer's public key, when it has one.
@@ -444,16 +489,20 @@ impl Log {
         if ops.is_empty() {
             return Ok(None);
         }
-        let change = self.sealed(Change {
-            actor: self.actor,
-            seq,
-            deps: self.frontier.clone(),
-            lamport,
-            time: time.to_string(),
-            label: label.to_string(),
-            ops,
-            sig: None,
-        });
+        let change = self.sealed(
+            true,
+            Change {
+                actor: self.actor,
+                seq,
+                deps: self.frontier.clone(),
+                lamport,
+                time: time.to_string(),
+                label: label.to_string(),
+                ops,
+                chain: None,
+                sig: None,
+            },
+        );
         self.check_own(&change)?;
         let id = change.id();
         // Checked just above, so this cannot refuse it.
@@ -474,8 +523,11 @@ impl Log {
 
     /// One of this actor's own changes, made ready to apply: its key added
     /// when it publishes one (as the last op, so no op's stamp moves), and
-    /// signed when this actor signs.
-    fn sealed(&self, mut change: Change) -> Change {
+    /// chained and signed when this actor signs. `starts`: whether this
+    /// change may be the budget's first chained one (decisions.md, entry
+    /// 104). A key, a name or a seal the app adds by itself isn't, so opening
+    /// a budget from before the chain leaves it readable by older apps.
+    fn sealed(&self, starts: bool, mut change: Change) -> Change {
         let Some(signer) = &self.signer else {
             return change;
         };
@@ -490,9 +542,87 @@ impl Log {
         }
         if self.state.key_of(self.actor).is_some() || change.key().is_some() {
             change.sig = None;
+            if !self.unchained && (starts || !self.chained.is_empty()) {
+                change.chain = self.chain_now();
+            }
             change.sig = Some(signer.sign(&change));
         }
         change
+    }
+
+    /// What this actor's next change names by hash.
+    fn chain_now(&self) -> Option<Chain> {
+        self.chain_for(self.actor, self.own_seq() + 1, &self.frontier)
+    }
+
+    /// What a change `seq` by `actor` that had seen `deps` names by hash, as
+    /// this log took things in: the last change in effect of everyone in
+    /// `deps`. None without anything to hash with.
+    pub fn chain_for(&self, actor: ActorId, seq: u64, deps: &Frontier) -> Option<Chain> {
+        self.verifier.as_ref()?;
+        let heads: BTreeMap<ActorId, ChangeHash> = deps
+            .0
+            .iter()
+            .filter_map(|(a, s)| Some((*a, self.last_applied(*a, *s)?.1)))
+            .collect();
+        let prev = self
+            .last_applied(actor, seq.saturating_sub(1))
+            .map(|(_, h, _)| h);
+        (!heads.is_empty()).then_some(Chain { prev, heads })
+    }
+
+    /// `actor`'s last change applied, numbered `upto` at most: its number,
+    /// its hash, and whether it is chained.
+    fn last_applied(&self, actor: ActorId, upto: u64) -> Option<(u64, ChangeHash, bool)> {
+        let id = |seq| ChangeId { actor, seq };
+        let (id, c) = self.changes.range(id(0)..=id(upto)).next_back()?;
+        Some((id.seq, *self.hashes.get(id)?, c.chain.is_some()))
+    }
+
+    /// `change`'s hash, with the change counted among those taken in.
+    fn note_hash(&mut self, change: &Change) -> Option<ChangeHash> {
+        if self.folding {
+            if let Some(hash) = self.chains.only(change.id()) {
+                return Some(hash);
+            }
+        }
+        let hash = self.verifier.as_ref()?.hash(change);
+        self.chains.add(change, hash);
+        Some(hash)
+    }
+
+    /// The chain rules (decisions.md, entry 104; [`chain`]).
+    fn check_chain(&self, change: &Change, hash: Option<ChangeHash>) -> Result<(), &'static str> {
+        if self.bounds.displaced(&self.chains, change, hash) {
+            return Err(chain::why::DISPLACED);
+        }
+        let Some(c) = &change.chain else {
+            // Whoever has seen a chained change, or made one, reads this
+            // format, so they chain theirs.
+            let seen = self
+                .chained
+                .iter()
+                .any(|(a, s)| change.deps.get(a) >= *s || (*a == change.actor && change.seq > *s));
+            return if seen {
+                Err(chain::why::MISSING)
+            } else {
+                Ok(())
+            };
+        };
+        if change.sig.is_none() {
+            return Err(chain::why::UNSIGNED);
+        }
+        let own = change.deps.get(&change.actor);
+        if c.heads.keys().any(|a| change.deps.get(a) == 0)
+            || (own != 0 && c.heads.get(&change.actor) != c.prev.as_ref())
+        {
+            return Err(chain::why::MALFORMED);
+        }
+        let last = self.last_applied(change.actor, change.seq.saturating_sub(1));
+        if !self.chains.follows(change, last) {
+            return Err(chain::why::PREV);
+        }
+        Ok(())
     }
 
     /// Checks one of this actor's own changes before it is applied: it
@@ -511,14 +641,21 @@ impl Log {
                 reason: sign::why::OWNER_KEY_CHANGED.to_string(),
             });
         }
-        self.judge(change).map_err(|b| b.1)
+        // Its number is above every one anybody has seen of this actor's, so
+        // no judgement of it turns on its hash.
+        self.judge(change, None).map_err(|b| b.1)
     }
 
     /// Every check a change passes before it is applied, in order: it fits
-    /// the state, its signature (decisions.md, entry 89), its author wasn't
+    /// the state, its signature (decisions.md, entry 89), the changes it
+    /// follows (entry 104; `hash` is its own), its author wasn't
     /// removed before it, and its author's role. The reason for the
     /// rejected list and the error, when it doesn't.
-    fn judge(&self, change: &Change) -> Result<(), Box<(String, LogError)>> {
+    fn judge(
+        &self,
+        change: &Change,
+        hash: Option<ChangeHash>,
+    ) -> Result<(), Box<(String, LogError)>> {
         let id = change.id();
         if let Err(m) = self.state.check(change) {
             let reason = m.to_string();
@@ -536,7 +673,20 @@ impl Log {
                 },
             )));
         }
-        if self.bounds.removed(&self.state, change).is_some() {
+        if let Err(why) = self.check_chain(change, hash) {
+            return Err(Box::new((
+                format!("{}{why}", refused::CHAIN),
+                LogError::Chain {
+                    id,
+                    reason: why.to_string(),
+                },
+            )));
+        }
+        if self
+            .bounds
+            .removed(&self.state, &self.chains, change, hash)
+            .is_some()
+        {
             return Err(Box::new((
                 format!(
                     "{}made after its author was removed, without having seen it",
@@ -555,8 +705,14 @@ impl Log {
                 },
             )));
         }
-        if let Err(why) = invite::judge(&self.state, &self.bounds, change, self.verifier.as_deref())
-        {
+        if let Err(why) = invite::judge(
+            &self.state,
+            &self.chains,
+            &self.bounds,
+            change,
+            hash,
+            self.verifier.as_deref(),
+        ) {
             return Err(Box::new((
                 format!("{}{why}", refused::INVITE),
                 LogError::Invite {
@@ -681,16 +837,41 @@ impl Log {
     /// Records a change made of `ops` by this actor (an undo, a change
     /// built by a tool).
     fn record_ops(&mut self, ops: Vec<Op>, label: &str, time: &str) -> Result<ChangeId, LogError> {
-        let change = self.sealed(Change {
-            actor: self.actor,
-            seq: self.own_seq() + 1,
-            deps: self.frontier.clone(),
-            lamport: self.lamport().saturating_add(1),
-            time: time.to_string(),
-            label: label.to_string(),
-            ops,
-            sig: None,
-        });
+        self.record_sealed(true, ops, label, time)
+    }
+
+    /// [`Log::record_ops`] for what the app adds by itself, which never
+    /// starts the chain ([`Log::sealed`]).
+    fn record_upkeep(
+        &mut self,
+        ops: Vec<Op>,
+        label: &str,
+        time: &str,
+    ) -> Result<ChangeId, LogError> {
+        self.record_sealed(false, ops, label, time)
+    }
+
+    fn record_sealed(
+        &mut self,
+        starts: bool,
+        ops: Vec<Op>,
+        label: &str,
+        time: &str,
+    ) -> Result<ChangeId, LogError> {
+        let change = self.sealed(
+            starts,
+            Change {
+                actor: self.actor,
+                seq: self.own_seq() + 1,
+                deps: self.frontier.clone(),
+                lamport: self.lamport().saturating_add(1),
+                time: time.to_string(),
+                label: label.to_string(),
+                ops,
+                chain: None,
+                sig: None,
+            },
+        );
         self.check_own(&change)?;
         let id = change.id();
         let _ = self.apply_now(change);
@@ -799,6 +980,7 @@ impl Log {
         if known {
             return Ok(Applied::Duplicate);
         }
+        self.note_hash(&change);
         self.forks.push((change.clone(), String::new()));
         if self.holding_folds {
             self.fold_due = true;
@@ -826,8 +1008,9 @@ impl Log {
         }
         let mut all = vec![first];
         all.extend(others);
+        let hashes: Vec<Option<ChangeHash>> = all.iter().map(|c| self.note_hash(c)).collect();
         let passing: Vec<usize> = (0..all.len())
-            .filter(|i| self.judge(&all[*i]).is_ok())
+            .filter(|i| self.judge(&all[*i], hashes[*i]).is_ok())
             .collect();
         match passing.as_slice() {
             [one] => {
@@ -890,6 +1073,7 @@ impl Log {
         // Every computer refuses the same changes, so naming one is harmless.
         self.frontier.advance(change.actor, change.seq);
         self.received.push(id);
+        let hash = self.note_hash(&change);
         if !self.clock_in_step(&change) {
             let reason = format!(
                 "{}more than {MAX_CLOCK_STEP} above its dependencies",
@@ -899,7 +1083,7 @@ impl Log {
             return Err(LogError::Malformed { id, reason });
         }
         self.seen_lamport = self.seen_lamport.max(change.lamport);
-        if let Err(b) = self.judge(&change) {
+        if let Err(b) = self.judge(&change, hash) {
             let (reason, e) = *b;
             self.rejected.push((change, reason));
             return Err(e);
@@ -908,17 +1092,36 @@ impl Log {
         self.order.push(id);
         let mut bounds = self.bounds.clone();
         bounds.note(&self.state, &change);
+        if let Some(hash) = hash {
+            self.hashes.insert(id, hash);
+        }
+        if change.chain.is_some() {
+            let first = self.chained.entry(id.actor).or_insert(id.seq);
+            *first = id.seq.min(*first);
+        }
         self.changes.insert(id, change);
         if bounds != self.bounds && refold {
             let old = std::mem::replace(&mut self.bounds, bounds);
             let judged_again = self.order.iter().any(|c| {
                 *c != id
                     && self.changes.get(c).is_some_and(|c| {
-                        access::Bounds::changes_verdict(&self.state, &self.bounds, &old, c)
+                        access::Bounds::changes_verdict(
+                            &self.state,
+                            &self.chains,
+                            &self.bounds,
+                            &old,
+                            c,
+                            self.hashes.get(&c.id()).copied(),
+                        )
                     })
             });
-            if judged_again {
+            // A removal may settle a fork: the change its author had seen
+            // stands (decisions.md, entry 104).
+            let settles = self.forks.iter().any(|(_, why)| why == FORK_SECOND);
+            if judged_again || (settles && !self.holding_folds) {
                 self.refold();
+            } else if settles {
+                self.fold_due = true;
             }
         } else if refold {
             self.bounds = bounds;
@@ -934,6 +1137,12 @@ impl Log {
     fn refold(&mut self) {
         self.folds += 1;
         self.fold_due = false;
+        self.folding = true;
+        self.fold_until_settled();
+        self.folding = false;
+    }
+
+    fn fold_until_settled(&mut self) {
         for _ in 0..16 {
             let mut taken: BTreeMap<ChangeId, Change> = std::mem::take(&mut self.changes);
             for (c, _) in std::mem::take(&mut self.rejected) {
@@ -946,6 +1155,8 @@ impl Log {
                 self.state.set_genesis(g);
             }
             self.order.clear();
+            self.hashes.clear();
+            self.chained.clear();
             self.frontier = Frontier::new();
             let mut fresh = Bounds::default();
             // In the order taken, each once its dependencies are in again (a
@@ -1169,7 +1380,7 @@ impl Log {
         if self.state.profile_of(self.actor) == Some(&(name.clone(), color.to_string())) {
             return Ok(None);
         }
-        self.record_ops(
+        self.record_upkeep(
             vec![Op::Profile {
                 name,
                 color: color.to_string(),
@@ -1221,12 +1432,13 @@ impl Log {
             time: String::new(),
             label: String::new(),
             ops: Vec::new(),
+            chain: None,
             sig: None,
         };
         if !self.wants_key(&probe) {
             return Ok(None);
         }
-        self.record_ops(Vec::new(), label, time).map(Some)
+        self.record_upkeep(Vec::new(), label, time).map(Some)
     }
 
     /// Publishes this computer's key now, whatever the budget's roles: the
@@ -1385,7 +1597,8 @@ impl Log {
             } else {
                 "Sealed an expired invite"
             };
-            if let Ok(c) = self.cancel_invite(id, label, time) {
+            let ops = vec![Op::CancelInvite { invite: id }];
+            if let Ok(c) = self.record_upkeep(ops, label, time) {
                 out.push(c);
             }
         }

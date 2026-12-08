@@ -92,10 +92,14 @@ impl SharedDoc {
         self.last_edit = Some(now);
         self.unwritten_since.get_or_insert(now);
         self.last_change = now;
+        // The owner's key goes into the link (decisions.md, entry 105): this
+        // invite may be what put it in the budget, so it is remembered first.
+        self.remember_owner_key();
         let link = crate::invite_link::InviteLink {
             budget: self.shared.info.budget_id.clone(),
             invite: id,
             secret,
+            owner: self.shared.log.owner_key_pin(),
             file: self.file_name(),
         };
         Ok(CreatedInvite {
@@ -220,6 +224,51 @@ impl SharedDoc {
         Ok(())
     }
 
+    /// Checks the owner's key `link` names (decisions.md, entry 105) against
+    /// the one this computer remembers and the one in the budget, and
+    /// remembers it when there is none yet. A key the person chose with Trust
+    /// the New Key is taken over the link's.
+    fn check_link_owner(&mut self, link: &crate::invite_link::InviteLink) -> Result<(), String> {
+        let Some(key) = link.owner else {
+            return Ok(());
+        };
+        let me = self.actor();
+        let owner = self.shared.info.genesis.actor;
+        if me == owner {
+            return Ok(());
+        }
+        let refused = || tr("shared.link_owner");
+        let mut trusted = None;
+        if let Some(dir) = &self.owner_keys {
+            let (path, info) = (&self.shared.path, &self.shared.info);
+            trusted = flog::trusted_owner_key(dir, info);
+            flog::expect_owner_key(dir, path, info, me, key, &iso_now()).map_err(|e| {
+                if e.0 == flog::NOT_LINKS_OWNER {
+                    refused()
+                } else {
+                    e.0
+                }
+            })?;
+        }
+        let log = &mut self.shared.log;
+        let here = [
+            log.owner_key_pin(),
+            log.owner_key_changed(),
+            log.key_of(owner),
+        ];
+        if here
+            .into_iter()
+            .flatten()
+            .any(|k| k != key && Some(k) != trusted)
+        {
+            return Err(refused());
+        }
+        if log.owner_key_pin().is_none() {
+            log.pin_owner_key(key);
+        }
+        Ok(())
+    }
+
     /// Takes up the invite in `link` as this person (File > Join from
     /// Link…): checks it against the budget as it reached this computer,
     /// records the claim (signed, with this computer's key in the log first),
@@ -232,13 +281,23 @@ impl SharedDoc {
         if link.budget != self.shared.info.budget_id {
             return Err(wrong_budget(&link.file));
         }
-        if let Some(w) = self.key_warning().or_else(|| self.owner_key_warning()) {
+        if let Some(w) = self.key_warning() {
+            return Err(w);
+        }
+        self.check_link_owner(link)?;
+        if let Some(w) = self.owner_key_warning() {
             return Err(w);
         }
         let Some(rec) = self.shared.log.state().invites().get(&link.invite).cloned() else {
             return Err(invite_words(method_core::log::invite::why::NOT_FOUND, None));
         };
         let me = self.actor();
+        // The owner's key is in the budget before any invite whose link names
+        // it, so a budget with the invite and no such key isn't that one.
+        let owner = self.shared.info.genesis.actor;
+        if link.owner.is_some() && me != owner && self.shared.log.key_of(owner).is_none() {
+            return Err(tr("shared.link_owner"));
+        }
         let role = self.role();
         let removed = self.shared.log.removed(me);
         if self.shared.log.owner() == Some(me) || (!removed && !role.reads_only()) {

@@ -1057,6 +1057,9 @@ pub fn refused_why(reason: &str) -> String {
     if reason == method_core::log::FORK_WAITING {
         return tr("shared.refused.fork_waiting");
     }
+    if reason.starts_with(refused::CHAIN) {
+        return tr("shared.refused.chain");
+    }
     if let Some(r) = reason.strip_prefix(refused::NOT_ALLOWED) {
         return tr_with("shared.refused.not_allowed", &[("why", r)]);
     }
@@ -1147,6 +1150,7 @@ mod tests {
         assert!(refused_why("not allowed: this person reads only").contains("role"));
         assert!(refused_why(method_core::log::FORK_REPLACED).contains("taken in instead"));
         assert!(refused_why(&format!("{}x", refused::FORK)).starts_with("Two different changes"));
+        assert!(refused_why(&format!("{}x", refused::CHAIN)).contains("follow"));
         for text in [sig(why::MISMATCH), sig(why::NO_KEY), sig(why::CANT_CHECK)] {
             assert!(!text.contains('\u{2014}') && !text.contains('!'), "{text}");
         }

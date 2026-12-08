@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{Signature as EdSignature, SigningKey, VerifyingKey};
-use method_core::log::{Change, PublicKey, Signature, Signer, Verifier};
+use method_core::log::{Change, ChangeHash, PublicKey, Signature, Signer, Verifier};
 
 use super::{unsigned_line, LogFileError};
 
@@ -48,6 +48,10 @@ impl Verifier for Ed25519 {
         };
         vk.verify_strict(&message(change), &EdSignature::from_bytes(&sig.0))
             .is_ok()
+    }
+
+    fn hash(&self, change: &Change) -> ChangeHash {
+        super::change_hash(change)
     }
 
     fn verify_message(&self, key: &PublicKey, message: &[u8], sig: &Signature) -> bool {
@@ -225,6 +229,7 @@ mod tests {
                 field: method_core::log::Field::Title,
                 value: Value::text("Signed"),
             }],
+            chain: None,
             sig: None,
         }
     }

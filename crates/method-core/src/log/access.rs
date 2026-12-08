@@ -27,6 +27,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use super::chain::{Chains, ChangeHash, Seen};
 use super::clock::{ChangeId, Frontier};
 use super::ids::{ActorId, Uid};
 use super::op::{Change, Field, Kind, Op};
@@ -305,7 +306,7 @@ pub fn person_of_change(state: &State, change: &Change) -> ActorId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bound {
     pub id: ChangeId,
-    pub deps: Frontier,
+    pub seen: Seen,
     /// Actors with a change it had seen, the owner, and anyone a role it
     /// had seen (or gives) names: everyone it knew of.
     pub known: BTreeSet<ActorId>,
@@ -319,6 +320,12 @@ impl Bound {
             && !self.known.contains(&change.actor)
             && !change.deps.includes(self.id)
     }
+
+    /// Whether `change` has a number this one had seen, and isn't the change
+    /// it had seen there (decisions.md, entry 104).
+    fn displaces(&self, chains: &Chains, change: &Change, hash: Option<ChangeHash>) -> bool {
+        self.seen.deps.includes(change.id()) && !self.seen.saw(chains, change.id(), hash)
+    }
 }
 
 /// A removal: who, and everything the remover had seen.
@@ -326,16 +333,25 @@ impl Bound {
 pub struct Removal {
     pub id: ChangeId,
     pub person: ActorId,
-    pub deps: Frontier,
+    pub seen: Seen,
 }
 
 impl Removal {
     /// Whether `change`, made for `person`, falls after the cutoff: the
-    /// remover hadn't seen it and it hadn't seen the removal.
-    pub fn cuts(&self, person: ActorId, change: &Change) -> bool {
-        person == self.person
-            && change.seq > self.deps.get(&change.actor)
-            && !change.deps.includes(self.id)
+    /// remover hadn't seen it and it hadn't seen the removal. A change with
+    /// a number the remover had seen, other than the one they saw there, is
+    /// always after it, whatever it says it had seen (decisions.md, entry
+    /// 104): the real one came before the removal, so it can't have seen it.
+    pub fn cuts(
+        &self,
+        chains: &Chains,
+        person: ActorId,
+        change: &Change,
+        hash: Option<ChangeHash>,
+    ) -> bool {
+        (person == self.person || change.actor == self.person)
+            && !self.seen.saw(chains, change.id(), hash)
+            && (self.seen.deps.includes(change.id()) || !change.deps.includes(self.id))
     }
 }
 
@@ -387,14 +403,14 @@ impl Bounds {
             if self.roles.is_none() && change.grants() {
                 self.roles = Some(Bound {
                     id: change.id(),
-                    deps: change.deps.clone(),
+                    seen: Seen::of(change),
                     known: known(),
                 });
             }
             if self.signing.is_none() && change.key().is_some() {
                 self.signing = Some(Bound {
                     id: change.id(),
-                    deps: change.deps.clone(),
+                    seen: Seen::of(change),
                     known: known(),
                 });
             }
@@ -404,7 +420,7 @@ impl Bounds {
                 Op::Revoke { actor } => self.removals.push(Removal {
                     id: change.id(),
                     person: *actor,
-                    deps: change.deps.clone(),
+                    seen: Seen::of(change),
                 }),
                 Op::Claim { invite, .. } => self.claims.push(super::invite::ClaimBound {
                     id: change.id(),
@@ -415,7 +431,7 @@ impl Bounds {
                 Op::CancelInvite { invite } => self.cancels.push(super::invite::CancelBound {
                     id: change.id(),
                     invite: *invite,
-                    deps: change.deps.clone(),
+                    seen: Seen::of(change),
                 }),
                 _ => {}
             }
@@ -424,10 +440,21 @@ impl Bounds {
 
     /// Whether `change` (already applied) would be judged differently by
     /// the bounds `new` adds.
-    pub fn changes_verdict(state: &State, new: &Bounds, old: &Bounds, change: &Change) -> bool {
+    pub fn changes_verdict(
+        state: &State,
+        chains: &Chains,
+        new: &Bounds,
+        old: &Bounds,
+        change: &Change,
+        hash: Option<ChangeHash>,
+    ) -> bool {
         if change.claim().is_some()
-            && super::invite::cut(state, new, change) != super::invite::cut(state, old, change)
+            && super::invite::cut(state, chains, new, change, hash)
+                != super::invite::cut(state, chains, old, change, hash)
         {
+            return true;
+        }
+        if new.displaced(chains, change, hash) != old.displaced(chains, change, hash) {
             return true;
         }
         if state.owner() == Some(change.actor) {
@@ -445,16 +472,33 @@ impl Bounds {
         new.removals
             .iter()
             .filter(|r| !old.removals.contains(r))
-            .any(|r| r.cuts(person, change))
+            .any(|r| r.cuts(chains, person, change, hash))
     }
 
     /// Whether `change` falls after a removal of its person.
-    pub fn removed(&self, state: &State, change: &Change) -> Option<&Removal> {
+    pub fn removed(
+        &self,
+        state: &State,
+        chains: &Chains,
+        change: &Change,
+        hash: Option<ChangeHash>,
+    ) -> Option<&Removal> {
         if self.removals.is_empty() {
             return None;
         }
         let person = person_of_change(state, change);
-        self.removals.iter().find(|r| r.cuts(person, change))
+        self.removals
+            .iter()
+            .find(|r| r.cuts(chains, person, change, hash))
+    }
+
+    /// Whether the owner's first role or key had seen another change with
+    /// `change`'s number (decisions.md, entry 104).
+    pub fn displaced(&self, chains: &Chains, change: &Change, hash: Option<ChangeHash>) -> bool {
+        [&self.roles, &self.signing]
+            .into_iter()
+            .flatten()
+            .any(|b| b.displaces(chains, change, hash))
     }
 
     /// Whether `change` must be signed: its author has a key (or publishes

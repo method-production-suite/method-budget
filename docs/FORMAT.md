@@ -1753,6 +1753,14 @@ segment, and every segment holding one has `format` 5. A program that reads only
 (Method Budget 0.9.0 and older) would read a key-tied role as an untied one, so it refuses
 the folder as newer than it reads, as above. A log without roles never reaches 5.
 
+It is 6 from the first chained change on (decisions.md, entry 104): the computer writing the
+first change with `heads` raises it before writing the segment, and every segment holding one
+has `format` 6; segments without one keep the format they were written at, byte for byte. A
+program that reads only version 5 (Method Budget 0.10.0 and older) refuses the folder as newer
+than it reads, as above. Opening a budget never raises it to 6: what a program writes by itself (a key, a
+name, an invite's seal) isn't chained until some change in the log is. A log without roles
+never reaches 6.
+
 ### Segment files
 
 A segment is UTF-8 text: a header line, then one change per line, each a single-line
@@ -1778,7 +1786,9 @@ sequence, all by `actor`.
 |---|---|
 | `actor` | The computer (or a program on it) that made it: 32 random bytes as 64 hex characters. Its public key is a separate `key` op. |
 | `seq` | This actor's count, from 1 with no gaps. `(actor, seq)` names the change. |
+| `prev` | In a chained change, the hash of this actor's change before it (Chained changes), 64 hex characters. |
 | `deps` | The last `seq` the author had seen from each actor (a version vector; actors at 0 are left out). A reader holds a change until everything in `deps` has been applied. |
+| `heads` | In a chained change, the hash of the last change in effect of each actor in `deps` (Chained changes). |
 | `lamport` | 1 + the highest `lamport` the author had seen. Two writes to one field are settled by `(lamport, actor, seq, index)`: the higher wins everywhere. Wall clocks decide nothing. |
 | `time` | The author's wall clock, ISO 8601, shown but never used to order anything. |
 | `label` | What the person did, in the words the application's undo uses. |
@@ -1817,6 +1827,32 @@ isn't, or whose signature doesn't verify against its author's key, is refused an
 (its `seq` still counts). A change that need not be signed but carries a `sig` without a
 published key is refused too.
 
+**Chained changes** (decisions.md, entry 104). A signed change names by hash the changes it
+follows. A change's hash is the SHA-256 of its canonical line, its `sig` included, as a reader
+rebuilds it. `heads` gives, for each actor in `deps`, the hash of that actor's last change in
+effect where the author wrote (one whose number was used only by a refused change is left out
+or goes back to the one before it), and `prev` is the same for the author's own changes: left
+out when none of theirs is in effect yet. Both are within what is signed.
+
+What a chained change *had seen* is then exact: the change each head names, the one that
+names as its `prev`, and so on down to a change that isn't chained, below which numbers count
+as they did. A change with a number in `deps` that isn't reached this way was not seen. When a
+change on the way isn't in the folder, what is below it isn't reached; it is if that change
+arrives. Seeing a change is exact in:
+
+- a `revoke`'s cutoff (below): a change of that person's with a number within the `revoke`'s
+  `deps` that the `revoke` hadn't seen is refused, whatever its own `deps` claim;
+- a `cancel_invite`, and a `revoke` of an inviter: which claim it had seen;
+- the owner's first `grant` and first `key`: a change with a number within their `deps` that
+  they hadn't seen is refused.
+
+A reader refuses and lists a change (reason prefix `chain: `) that is chained but not signed;
+whose `heads` name an actor not in `deps`, or whose own head isn't its `prev`; whose `prev`
+doesn't lead to its author's last change in effect before it, directly or through refused
+changes; or that isn't chained though its author made a chained change before, or its `deps`
+include one. Two changes with one number are settled as before, with these rules among those
+each has to pass.
+
 **Strangers to the first role.** The owner's first change holding a `grant` judges changes
 that never saw it in the same way: a change by an actor it didn't know of (no change within
 its `deps`, not named by it, not the owner) that doesn't include it in its `deps` is judged
@@ -1827,7 +1863,8 @@ keeps the rule above (judged as of its own `deps`).
 give it, ranks) plus a cutoff: every change by that person, or by an actor that writes for
 them, that is not within the `revoke` change's `deps` and doesn't have the `revoke` within
 its own `deps` is refused and listed, on every reader, whatever it claims to have seen. Their
-changes within the remover's `deps` stay. A later `grant` to them (made having seen the
+changes within the remover's `deps` stay (the exact ones the remover had seen, once changes
+are chained: Chained changes, above). A later `grant` to them (made having seen the
 `revoke`) gives them a role again for changes that have seen it.
 
 **A budget started again** (decision 95). The owner can replace a shared budget's log with
@@ -1845,7 +1882,9 @@ sees it, outside the folder (the reference implementation keeps
 `~/.method/owner-keys/<budget id>.json`, `{ "owner", "key", "seen" }`, or under
 `$METHOD_OWNER_KEYS`), and from then on refuse and list a change by the owner that publishes
 or is signed with any other key. Such a reader writes nothing until the person trusts the new
-key. Nothing about it is written into the folder. It also keeps, per budget file, which
+key. Nothing about it is written into the folder. An invite link may name the owner's key
+(decisions.md, entry 105), which is then remembered before the folder is read; a key the
+person chose to trust is also kept in `owner-keys/trusted/`, in the same form. It also keeps, per budget file, which
 budget it knew there, its owner and the owner's key; a log with a new budget id beside that
 file whose genesis actor isn't that owner is refused, and the owner's key it knew is
 remembered for the new budget too (a different key is then held, as above).
@@ -2043,6 +2082,10 @@ readers refuse a newer version with a message to update.
   removal by cutoff; decisions.md, entry 89).
 - **Version 4** (2026-10-21): `invite`, `claim` and `cancel_invite` (invite links;
   decisions.md, entry 97).
+- **Version 5** (2026-11-20): `profile`, and `key` in a `grant` (signed names and roles tied
+  to keys; decisions.md, entry 103).
+- **Version 6** (2026-12-08): the `prev` and `heads` fields (chained changes; decisions.md,
+  entry 104).
 
 ## Review files
 

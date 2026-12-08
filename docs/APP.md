@@ -2064,6 +2064,17 @@ also has (a forgery that arrived first, say) never keeps the real one out: every
 takes in the one that passes and lists the other in the status panel. Two different changes
 at one number that both pass are both left out and listed.
 
+**Each change names the ones before it** (decision 104). From the first edit made in this
+version on, every signed change names, by hash, its author's change before it and the last one
+its author had from everyone else. So removing a person, or cancelling an invite, names exactly
+which of their changes had arrived: those stay on every computer, and a different change in the
+place of one of them is left out on every computer, whichever arrives first. A change that
+doesn't follow the ones it should is listed in the status panel ("It doesn't follow the changes
+it should, so it may have been put in place of another one."). Opening a budget doesn't start
+this; editing it does, and from then on it is history format 6, which Method Budget 0.10.0 and
+older can't read, so everyone sharing it updates together. Budgets without roles are not
+affected.
+
 **Removing a person.** Under each person the owner, a co-owner or an admin (by the same
 rules as setting roles) has Remove…, which asks first and then records the removal as a
 change: the person reads only from then on, and their changes that hadn't reached the
@@ -2153,7 +2164,7 @@ may give them), how long the link lasts (1 day, 7 days or 30 days), and **Create
 link**. That records a signed invite in the change log and shows the link once, with
 **Copy** and "Anyone with this link can join as Edits 2400 Grip until it's used or
 Oct 28, 2026. Send it privately." The link is plain text
-(`methodbudget:join?v=1&b=...&i=...&s=...&f=Feature.mthd`) for the inviter to send any way
+(`methodbudget:join?v=1&b=...&i=...&s=...&o=...&f=Feature.mthd`) for the inviter to send any way
 they like; the app sends nothing anywhere. It holds the invite's secret, which no computer
 keeps: the log holds only its public key, so a lost link means a new invite. The person
 still needs the shared folder on their computer, so the inviter shares the folder too.
@@ -2165,7 +2176,7 @@ role); a used one says who joined.
 the message it came in), checks it, then asks for this person's name and color (as Share
 does) and to choose the budget's `.mthd` in their copy of the shared folder, in the
 system's own file dialog. The app checks the budget's id against the link ("This link is for
-a different shared budget..."), opens and joins it as this computer, puts this computer's
+a different shared budget..."), remembers the owner's key the link names, opens and joins it as this computer, puts this computer's
 key in, records the claim and writes it to the folder at once, then says the role it gave
 ("You joined: Edits 2400 Grip."). Every computer checks the claim: the link's secret (a
 signature only the link's holder can make, naming this computer, so a claim seen in the
@@ -2174,6 +2185,13 @@ date, and that its maker could still give that role. The errors are plain: used 
 used. Ask the person who sent it for a new one."), expired, cancelled, a different budget,
 already a member, and not here yet ("The invite hasn't reached this computer yet... Wait a
 minute, then try again."), which leaves the budget open read only with **Try Again**.
+**The owner the link names** (decision 105). The link carries the owner's key as the inviter's
+computer remembers it. If the key in the budget is another one, or this computer already
+remembers another, the app doesn't join: "This budget's owner isn't the one the link names. Ask
+whoever sent it." An owner who really moved to a new computer is accepted with **Trust the New
+Key…** in the budget that was opened, after which the link works; a new link names the new key.
+A link made by 0.10.0 or older names no key and joins as before, and those versions read a new
+link and join without the check.
 A link works once: of two people who use it at about the same time, every computer settles
 on the same one (the one whose change came first by the log's clock) and the other's claim
 is left out and listed. Cancel works against any use the canceller hadn't seen when they
@@ -2221,7 +2239,7 @@ Google Drive, LucidLink) the design calls for.
 | `share_create_invite` | `role` (as `share_set_role`), `scope` (category numbers, for `department`), `days` (1, 7 or 30) | `{link, role_text, expires}`: the invite recorded as one change, and its link, shown once; refused unless this person may give that role to someone new |
 | `share_cancel_invite` | `invite` (32 hex characters) | The status, with the cancel recorded as one change; refused for a used invite and unless this person made it or may give its role |
 | `share_join_check` | `link` | `{file, name, color, colors}`: the file the link names and this person's name and color; refused in words for text that isn't a whole invite link |
-| `share_join_from_link` | `link`, `me` (`{name, color}`); shows Rust's file dialog unless the link's budget is open already | `null` when cancelled; otherwise `{view, role_text, error}`: the budget opened and joined in front, and the role the invite gave or why it wasn't taken up; refused before opening for a file without a change log beside it or another budget's |
+| `share_join_from_link` | `link`, `me` (`{name, color}`); shows Rust's file dialog unless the link's budget is open already | `null` when cancelled; otherwise `{view, role_text, error}`: the budget opened and joined in front, and the role the invite gave or why it wasn't taken up; refused before opening for a file without a change log beside it, another budget's, or one whose owner's key this computer remembers as another than the link's |
 
 Rust sends `share-status` (`{doc, status}`) whenever the status changes and
 `share-changed` (`{doc, rev, remote: [{actor, name, color, label, time, places}]}`)

@@ -648,6 +648,19 @@ pub async fn share_join_from_link<R: Runtime>(
             if info.budget_id != l.budget {
                 return Err(shared::wrong_budget(&l.file));
             }
+            // The owner's key the link names is remembered before the folder
+            // is read (decisions.md, entry 105).
+            if let (Some(key), Some(dir)) = (l.owner, method_format::log::owner_keys_dir()) {
+                let now = shared::iso_now();
+                method_format::log::expect_owner_key(&dir, &path, &info, actor, key, &now)
+                    .map_err(|e| {
+                        if e.0 == method_format::log::NOT_LINKS_OWNER {
+                            crate::i18n::tr("shared.link_owner")
+                        } else {
+                            e.0
+                        }
+                    })?;
+            }
             let safety = window.state::<crate::safety_app::Safety>();
             let id = crate::safety_app::open_path(&state, &safety, &path)?;
             crate::safety_app::refresh_menu(window.app_handle());

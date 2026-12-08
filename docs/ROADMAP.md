@@ -17,7 +17,7 @@ missing pieces), **[missing]** not started. Size: **S** a day or two, **M** abou
 
 ## Waiting on the owner
 
-Updated 2026-12-07. Only what needs the owner's answer, hands or yes; everything else on
+Updated 2026-12-08. Only what needs the owner's answer, hands or yes; everything else on
 this page goes ahead without waiting.
 
 ### Release go-aheads
@@ -33,9 +33,12 @@ this page goes ahead without waiting.
   administrator hand test has passed) and the security review's fixes. Its notes say near
   the top that everyone who shares a budget updates together, since 0.9.0 and older refuse a
   shared folder at format 5.
-- **The release after carries decisions 104 and 105, planned for mid-December** (each change
-  names the one before it; invite links carry the owner's key). Their records are
-  written (docs/decisions.md, entries 104 and 105, each with a recommendation) and with the owner through MOrg, so the testers starting on 25 January (moved by the owner on 2026-12-05) never meet a forced update.
+- **The release after carries decisions 104 and 105: decided by the owner and built**
+  (2026-12-08; each change names the one before it; invite links carry the owner's key). Both
+  were approved through MOrg. They merge after 0.10.0, so the testers starting on 25 January
+  (moved by the owner on 2026-12-05) never meet a forced update. 104 is history format 6, which
+  0.10.0 and older refuse: the notes say near the top that everyone who shares a budget updates
+  together.
 - **0.9.0 is out** (published 2026-11-20, tagged on 7650d62; methodbudget.com follows it).
   The owner said yes through MOrg: "Yes, tag 0.9.0". It carries the accessibility work, the
   Linux AppImage fix, the Tools panel fix and signed checksums, with the Live changes row
