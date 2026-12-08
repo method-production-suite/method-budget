@@ -3828,7 +3828,7 @@ export default {
   "share.remove": "Remove",
   "share.remove_button": "Remove…",
   "share.remove_label": "Remove {name}",
-  "share.remove_note": "Remove {name}? From now on {name} reads only, and any change of theirs that hasn’t reached you yet is left out on every computer. You can give them a role again later.",
+  "share.remove_note": "Remove {name}? From now on {name} reads only, and any change of theirs that hasn’t reached you yet is left out on every computer. You can give them a role again later. To keep {name} out for good, stop sharing the folder with them too.",
   "share.removed": "Removed {name}. Everyone else sees it once it reaches them through the folder.",
   "share.reopen": "Reopen",
   "share.requests.allow": "Allow",
