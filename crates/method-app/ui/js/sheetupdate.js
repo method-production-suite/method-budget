@@ -35,6 +35,7 @@ const WHY = {
   unchecked: t('sheetupdate.why.unchecked'),
   replaces_formula: t('sheetupdate.why.replaces_formula'),
   emptied: t('sheetupdate.why.emptied'),
+  other_line: t('sheetupdate.why.other_line'),
 };
 
 const SKIP = {
@@ -47,6 +48,8 @@ const SKIP = {
   note: t('sheetupdate.skip.note'),
   fringe_range: t('sheetupdate.skip.fringe_range'),
   total: t('sheetupdate.skip.total'),
+  included: t('sheetupdate.skip.included'),
+  formula_cleared: t('sheetupdate.skip.formula_cleared'),
 };
 
 /** What Rust gets for the ticked changes (`ticked`: a Set of their ids). */
@@ -149,7 +152,20 @@ export function showUpdate(ctx, picked, review, addNew) {
 
       const parts = [];
       if (review.foreign) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.foreign') }));
-      else if (!review.checked && changes.length) parts.push(el('p', { class: 'si-note', text: t('sheetupdate.unchecked') }));
+      if (review.sorted) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.sorted') }));
+      else if (review.many) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.many', { count: review.many }) }));
+      if (!review.foreign && !review.checked && changes.length) parts.push(el('p', { class: 'si-note', text: t('sheetupdate.unchecked') }));
+      // What wasn't read comes before what differs: it may be why little does.
+      const columns = (list) => ({ columns: list.join(', ') });
+      if (review.missing_columns.length) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.missing_columns', columns(review.missing_columns)) }));
+      if (review.repeated_columns.length) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.repeated_columns', columns(review.repeated_columns)) }));
+      if (review.extra_columns.length) parts.push(el('p', { class: 'si-note', text: t('sheetupdate.extra_columns', columns(review.extra_columns)) }));
+      if (review.other_sheets.length) parts.push(el('p', { class: 'si-bad', text: t('sheetupdate.other_sheets', { sheets: review.other_sheets.join(', ') }) }));
+      if (picked.sheets.length > 1) {
+        const sheet = review.sheet;
+        const globals = review.globals_sheet;
+        parts.push(el('p', { class: 'si-note', text: globals ? t('sheetupdate.read', { sheet, globals }) : t('sheetupdate.no_globals', { sheet }) }));
+      }
       if (changes.length) {
         const all = el('button', { class: 'btn', text: t('sheetupdate.all'), attrs: { type: 'button' } });
         const none = el('button', { class: 'btn', text: t('sheetupdate.none'), attrs: { type: 'button' } });

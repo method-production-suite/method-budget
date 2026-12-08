@@ -20,14 +20,18 @@
 //! values are what the sheet shows. Rich text runs are joined; phonetic
 //! guides are left out. Excel's `_xHHHH_` escapes are decoded. A cell or row
 //! without a reference follows the one before it. Chart sheets and other
-//! non-worksheet sheets are skipped. Styles (and so dates shown as dates)
-//! are not read: a date comes in as its serial number. The workbook's
+//! non-worksheet sheets are skipped. Of the styles, only whether a number is
+//! shown as a date or time is read ([`Table::dates`]): a date comes in as its
+//! serial number. The workbook's
 //! `<workbookPr date1904="1"/>` (serials counted from 1904) is passed on as
 //! [`Table::date1904`] so dates can be read in the right system.
 
 use super::xml::{self, attr, Event, Reader};
 use super::zipread::{part_key, ZipArchive};
-use super::{ReadError, Table, Value, MAX_CELLS, MAX_CELL_CHARS, MAX_TEXT_BYTES};
+use super::{
+    ReadError, Table, Value, MAX_CELLS, MAX_CELL_CHARS, MAX_COLS, MAX_ROWS, MAX_TEXT_BYTES,
+};
+use std::collections::HashMap;
 
 /// Most shared strings accepted.
 pub const MAX_SHARED_STRINGS: usize = 2_000_000;
@@ -35,6 +39,7 @@ pub const MAX_SHARED_STRINGS: usize = 2_000_000;
 const OFFICE_DOCUMENT: &str = "/officeDocument";
 const WORKSHEET: &str = "/worksheet";
 const SHARED_STRINGS: &str = "/sharedStrings";
+const STYLES: &str = "/styles";
 
 fn err(msg: impl Into<String>) -> ReadError {
     ReadError::new(msg)
@@ -63,6 +68,12 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<Vec<Table>, ReadError> {
             None => Vec::new(),
         },
     };
+    // Styles that can't be read make no workbook unreadable.
+    let styles = match rels.iter().find(|r| r.kind.ends_with(STYLES)) {
+        Some(r) => zip.read(&r.target).ok().flatten(),
+        None => None,
+    };
+    let dates = styles.and_then(|b| date_styles(&xml::decode(&b).ok()?).ok());
     let mut tables = Vec::new();
     // Text placed in cells, over every sheet.
     let mut text_bytes = 0usize;
@@ -76,7 +87,12 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<Vec<Table>, ReadError> {
         let part = zip
             .read(&rel.target)?
             .ok_or_else(|| err(format!("the workbook's sheet \"{}\" is missing", s.name)))?;
-        let mut t = worksheet(&xml::decode(&part)?, &strings, &mut text_bytes)?;
+        let mut t = worksheet(
+            &xml::decode(&part)?,
+            &strings,
+            dates.as_deref(),
+            &mut text_bytes,
+        )?;
         t.name = s.name;
         t.hidden = s.hidden;
         t.date1904 = date1904;
@@ -349,10 +365,77 @@ fn is_number(s: &str) -> bool {
     mantissa_ok && exp_ok
 }
 
-/// One worksheet's cells.
+/// Which cell styles (`cellXfs`, in order) show a number as a date or time.
+fn date_styles(text: &str) -> Result<Vec<bool>, ReadError> {
+    let mut r = Reader::new(text);
+    let mut custom: HashMap<u32, bool> = HashMap::new();
+    let mut out = Vec::new();
+    let mut in_xfs = false;
+    while let Some(e) = r.next()? {
+        match e {
+            Event::Start {
+                name: "cellXfs", ..
+            } => in_xfs = true,
+            Event::End { name: "cellXfs" } => in_xfs = false,
+            Event::Start { name, attrs, .. } => {
+                let id = attr(&attrs, "numFmtId").and_then(|v| v.trim().parse::<u32>().ok());
+                match (name, id) {
+                    ("numFmt", Some(id)) => {
+                        let code = attr(&attrs, "formatCode").unwrap_or("");
+                        custom.insert(id, is_date_format(code));
+                    }
+                    ("xf", id) if in_xfs => {
+                        let id = id.unwrap_or(0);
+                        out.push(custom.get(&id).copied().unwrap_or(matches!(
+                            id,
+                            14..=22 | 27..=36 | 45..=47 | 50..=58 | 71..=81
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a number format has a day, month, year, hour or second in it,
+/// outside quoted and escaped text and `[Red]`, `[$-409]` and the like.
+fn is_date_format(code: &str) -> bool {
+    let mut chars = code.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                chars.by_ref().find(|c| *c == '"');
+            }
+            // The next character as it is, a space its width, a fill.
+            '\\' | '_' | '*' => {
+                chars.next();
+            }
+            '[' => {
+                let inside: String = chars.by_ref().take_while(|c| *c != ']').collect();
+                let elapsed = |c: char| matches!(c.to_ascii_lowercase(), 'h' | 'm' | 's');
+                if !inside.is_empty() && inside.chars().all(elapsed) {
+                    return true;
+                }
+            }
+            c if matches!(c.to_ascii_lowercase(), 'd' | 'm' | 'y' | 'h' | 's') => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// One worksheet's cells. `text_bytes` counts the text placed so far in the
-/// workbook, against [`MAX_TEXT_BYTES`].
-fn worksheet(text: &str, strings: &[String], text_bytes: &mut usize) -> Result<Table, ReadError> {
+/// workbook, against [`MAX_TEXT_BYTES`]. `dates`: [`date_styles`]; without
+/// them, any styled number may be a date.
+fn worksheet(
+    text: &str,
+    strings: &[String],
+    dates: Option<&[bool]>,
+    text_bytes: &mut usize,
+) -> Result<Table, ReadError> {
     let mut cells = 0usize;
     let mut r = Reader::new(text);
     let mut t = Table::default();
@@ -361,6 +444,7 @@ fn worksheet(text: &str, strings: &[String], text_bytes: &mut usize) -> Result<T
     let mut col: usize = 0; // the next cell's column when it has no reference
                             // The cell being read: (column, type, value text, inline text).
     let mut cell: Option<(usize, String, String, RunText)> = None;
+    let mut dated = false; // whether its style is a date's
     let mut in_v = false;
     let mut in_is = false;
     let mut in_sheet_data = false;
@@ -388,6 +472,12 @@ fn worksheet(text: &str, strings: &[String], text_bytes: &mut usize) -> Result<T
                 let at = attr(&attrs, "r").and_then(cell_ref).map_or(col, |(_, c)| c);
                 col = at + 1;
                 let kind = attr(&attrs, "t").unwrap_or("n").to_string();
+                let style = attr(&attrs, "s").and_then(|s| s.trim().parse::<usize>().ok());
+                dated = kind == "d"
+                    || style.is_some_and(|s| match dates {
+                        Some(d) => d.get(s).copied().unwrap_or(false),
+                        None => s > 0,
+                    });
                 cell = Some((at, kind, String::new(), RunText::default()));
             }
             Event::End { name: "c" } => {
@@ -443,7 +533,13 @@ fn worksheet(text: &str, strings: &[String], text_bytes: &mut usize) -> Result<T
                         t.truncated = true;
                     } else {
                         *text_bytes += len;
+                        let date = dated && (kind == "d" || matches!(value, Value::Number(_)));
                         cells += t.put(rr, c, value);
+                        if date && rr < MAX_ROWS && c < MAX_COLS {
+                            t.dates.insert((rr, c));
+                        } else {
+                            t.dates.remove(&(rr, c));
+                        }
                     }
                 }
             }

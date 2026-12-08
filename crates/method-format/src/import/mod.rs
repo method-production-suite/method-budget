@@ -42,6 +42,7 @@ pub mod xlsxread;
 pub mod xml;
 pub mod zipread;
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// Most rows read from one sheet or file.
@@ -126,6 +127,9 @@ pub struct Table {
     /// 1900 system: set for a workbook that says so (`date1904`, older Mac
     /// Excel). Every sheet of such a workbook has it; `false` otherwise.
     pub date1904: bool,
+    /// The number cells (row, column) a workbook shows as dates or times:
+    /// 1/2 typed into a cell is saved as a number such as 46024.
+    pub dates: BTreeSet<(usize, usize)>,
 }
 
 impl Table {

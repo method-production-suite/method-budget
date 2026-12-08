@@ -339,7 +339,7 @@ fn formulas() {
     assert_eq!((c.after.as_str(), c.ticked), ("SHOOT_DAYS * 3", true));
     // Both, and they agree; both, and they don't.
     let both = |v| one(&[("Amount Formula", text("2 + 3")), ("Amount", num(v))]);
-    assert!(both("5").ticked);
+    assert_eq!(both("5").why, [Why::ReplacesFormula]);
     let c = both("6");
     assert!(!c.ticked && c.problem.unwrap().contains("don't agree"));
     // A formula this budget can't work out, and what isn't a number.
@@ -516,4 +516,479 @@ fn a_sheet_cut_short_is_refused() {
     let mut book = xlsx(&b);
     table(&mut book, "Detail").truncated = true;
     assert!(review(&b, &book).unwrap_err().contains("too large"));
+}
+
+// ---------------------------------------------------------------------------
+// Sheets that would change the wrong thing, or lose an edit
+
+/// Every column but these takes the cells of the row `from(r)` gives.
+fn rearranged(b: &Budget, but: &[&str], from: &dyn Fn(usize, usize) -> usize) -> Book {
+    let mut book = xlsx(b);
+    let t = table(&mut book, "Detail");
+    let old = t.clone();
+    let n = t.rows.len() - 1;
+    for title in old.rows[0].iter().map(|v| v.text().to_string()) {
+        if !but.contains(&title.as_str()) {
+            for r in 0..n {
+                let v = old.cell(from(r, n) + 1, col(&old, &title)).clone();
+                put(t, r + 1, &title, v);
+            }
+        }
+    }
+    book
+}
+
+fn said(r: &Review) -> serde_json::Value {
+    serde_json::to_value(r).unwrap()
+}
+
+const IDS: [&str; 2] = ["Row ID", linecheck::LINE_CHECK];
+
+#[test]
+fn a_sheet_sorted_without_its_row_ids_ticks_nothing() {
+    let b = field_station();
+    let shifted = rearranged(&b, &IDS, &|r, n| (r + n - 1) % n);
+    let reversed = rearranged(&b, &IDS, &|r, n| n - 1 - r);
+    for book in [shifted, reversed] {
+        let r = the_review(&b, &book);
+        assert!(r.changes.len() > 100);
+        assert_eq!(ticked(&r).len(), 0);
+        assert_eq!(said(&r)["sorted"], true);
+        let why = said(&r)["changes"].to_string();
+        assert!(why.contains("other_line"), "the rows say why");
+    }
+}
+
+/// Within one account, its rows reversed: the account and kind still agree.
+/// With descriptions, and with none to go by.
+#[test]
+fn an_account_sorted_without_its_row_ids_ticks_nothing() {
+    for blank in [false, true] {
+        let mut b = field_station();
+        let a = b
+            .categories_mut()
+            .flat_map(|c| &mut c.accounts)
+            .find(|a| {
+                a.details.len() >= 3
+                    && a.details
+                        .iter()
+                        .all(|d| d.kind == method_core::RowKind::Line)
+            })
+            .unwrap();
+        for (i, d) in a.details.iter_mut().enumerate() {
+            d.rate = method_core::Formula(format!("{}", 100 + i));
+            if blank {
+                d.description.clear();
+            }
+        }
+        let ids: Vec<RowId> = a.details.iter().map(|d| d.id).collect();
+        let t = table(&mut xlsx(&b), "Detail").clone();
+        let (lo, n) = (row_of(&t, ids[0]) - 1, ids.len());
+        let flip = |r: usize, _| {
+            if (lo..lo + n).contains(&r) {
+                2 * lo + n - 1 - r
+            } else {
+                r
+            }
+        };
+        let r = the_review(&b, &rearranged(&b, &IDS, &flip));
+        assert!(r.changes.len() >= 2, "{:?}", r.changes);
+        assert!(ticked(&r).is_empty(), "{blank}");
+        // And just its rates, with everything that says which row it is left.
+        let all: Vec<String> = t.rows[0].iter().map(|v| v.text().to_string()).collect();
+        let but: Vec<&str> = all
+            .iter()
+            .map(String::as_str)
+            .filter(|c| !["Rate", "Rate Formula"].contains(c))
+            .collect();
+        let r = the_review(&b, &rearranged(&b, &but, &flip));
+        assert!(
+            r.changes.len() >= 2 && ticked(&r).is_empty(),
+            "{:?}",
+            r.changes
+        );
+    }
+}
+
+#[test]
+fn a_row_in_another_account_is_in_doubt_and_the_rest_arent() {
+    let b = field_station();
+    let d = plain_line(&b);
+    let other = edit::details(&b)
+        .filter(|x| x.kind == method_core::RowKind::Line && plain(&x.rate) && x.id != d.id)
+        .last()
+        .unwrap()
+        .id;
+    for (title, v) in [("Account", "99-99"), ("Kind", "Subtotal")] {
+        let mut book = xlsx(&b);
+        set(&mut book, d.id, title, text(v));
+        set(&mut book, d.id, "Description", text("Quite new"));
+        set(&mut book, other, "Rate", num("77"));
+        let r = the_review(&b, &book);
+        let t = ticked(&r);
+        assert_eq!(t.len(), 1, "{title}: {:?}", r.changes);
+        assert_eq!(t[0].id, format!("{other}.rate"));
+    }
+}
+
+/// A line added here since the export moves those below it down: not a sort.
+#[test]
+fn a_line_added_here_since_doesnt_look_like_a_sort() {
+    let b = field_station();
+    let a = b
+        .categories()
+        .flat_map(|c| &c.accounts)
+        .find(|a| a.details.len() >= 3 && plain(&a.details[2].rate))
+        .unwrap();
+    let (code, id) = (a.code.clone(), a.details[2].id);
+    let mut book = xlsx(&b);
+    set(&mut book, id, "Description", text("Quite new"));
+    let mut now = b.clone();
+    let fresh = edit::next_row_id(&now);
+    let first = now
+        .categories_mut()
+        .flat_map(|c| &mut c.accounts)
+        .find(|a| a.code == code)
+        .unwrap();
+    first.details.insert(
+        0,
+        Detail::line(fresh, "Added here".to_string(), "1", "Day", "5"),
+    );
+    let r = the_review(&now, &book);
+    assert_eq!(ticked(&r).len(), 1, "{:?}", r.changes);
+}
+
+#[test]
+fn when_most_lines_change_nothing_starts_ticked() {
+    let b = field_station();
+    let lines: Vec<Detail> = edit::details(&b)
+        .filter(|d| d.kind == method_core::RowKind::Line && plain(&d.rate))
+        .cloned()
+        .collect();
+    let raise = |n: usize| {
+        let mut book = xlsx(&b);
+        for (i, d) in lines.iter().take(n).enumerate() {
+            set(&mut book, d.id, "Rate", num(&format!("{}.37", 90_000 + i)));
+        }
+        let r = the_review(&b, &book);
+        assert_eq!(r.changes.len(), n);
+        ticked(&r).len()
+    };
+    assert_eq!(raise(5), 5);
+    assert_eq!(raise(lines.len()), 0);
+}
+
+/// An .xlsx with X of line `id` a date (or a time), as a spreadsheet program
+/// saves 1/2 typed there.
+fn dated(b: &Budget, id: RowId, title: &str, value: &str, format: &str) -> Book {
+    use method_format::export::zip::{read_entries, ZipWriter};
+    let wb = workbook_of(b).unwrap();
+    let bytes =
+        &render(&wb, Format::Xlsx, Path::new("F.xlsx"), Options::default()).unwrap()[0].bytes;
+    let t = table(&mut read_file(bytes, "F.xlsx").unwrap(), "Detail").clone();
+    let name = method_format::export::xlsx::column_name(col(&t, title));
+    let n = row_of(&t, id) + 1;
+    let at = format!("{name}{n}");
+    let mut zip = ZipWriter::new();
+    for e in read_entries(bytes).unwrap() {
+        let (path, mut x) = (e.name, String::from_utf8(e.data).unwrap());
+        if path == "xl/styles.xml" {
+            let (id, custom) = match format.parse::<u32>() {
+                Ok(id) => (id, String::new()),
+                Err(_) => (
+                    200,
+                    format!("<numFmt numFmtId=\"200\" formatCode=\"{format}\"/>"),
+                ),
+            };
+            if !custom.is_empty() {
+                x = x.replacen("<numFmt ", &format!("{custom}<numFmt "), 1);
+            }
+            x = x.replace(
+                "</cellXfs>",
+                &format!("<xf numFmtId=\"{id}\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs>"),
+            );
+            assert!(custom.is_empty() || x.contains(&custom));
+        }
+        if path == "xl/worksheets/sheet3.xml" {
+            let cell = format!("<c r=\"{at}\" s=\"3\"><v>{value}</v></c>");
+            match x.find(&format!("<c r=\"{at}\"")) {
+                Some(i) => {
+                    let end = i + x[i..].find("</c>").unwrap() + 4;
+                    x.replace_range(i..end, &cell);
+                }
+                // An empty cell: before the next one the row has.
+                None => {
+                    let row = x.find(&format!("<row r=\"{n}\">")).unwrap();
+                    let c = col(&t, title);
+                    let i = (c + 1..)
+                        .find_map(|c| {
+                            let next = method_format::export::xlsx::column_name(c);
+                            x[row..].find(&format!("<c r=\"{next}{n}\""))
+                        })
+                        .unwrap();
+                    x.insert_str(row + i, &cell);
+                }
+            }
+        }
+        zip.add(&path, x.as_bytes()).unwrap();
+    }
+    read_file(&zip.finish().unwrap(), "F.xlsx").unwrap()
+}
+
+#[test]
+fn a_date_is_never_taken_for_a_number() {
+    let b = field_station();
+    let d = plain_line(&b);
+    for (title, value, format) in [
+        ("X", "46024", "14"),
+        ("X", "46024", "m/d"),
+        ("Rate", "46024", "[$-409]d\\-mmm;@"),
+        ("Amount Formula", "46024", "16"),
+        ("Amount", "0.0625", "20"),
+        ("Amount", "1.5", "[h]:mm"),
+        ("Description", "46024", "14"),
+    ] {
+        let r = the_review(&b, &dated(&b, d.id, title, value, format));
+        assert_eq!(r.changes.len(), 1, "{title} {format}: {:?}", r.changes);
+        let c = &r.changes[0];
+        assert!(
+            !c.ticked && c.problem.as_ref().is_some_and(|p| p.contains("date")),
+            "{title} {format}: {c:?}"
+        );
+        let book = dated(&b, d.id, title, value, format);
+        assert!(apply(&mut session(), &book, &[pick(c)]).is_err());
+    }
+    // A number shown some other way is a number.
+    for format in [
+        "1",
+        "9",
+        "44",
+        "0.00\\ &quot;days&quot;",
+        "[Red]#,##0.00",
+        "0.00E+00",
+    ] {
+        let r = the_review(&b, &dated(&b, d.id, "X", "3", format));
+        assert!(r.changes[0].ticked, "{format}: {:?}", r.changes);
+    }
+}
+
+/// A CSV has no styles: a date is its text, in some place's order.
+#[test]
+fn a_date_in_a_csv_is_never_taken_for_a_number() {
+    let b = field_station();
+    let d = plain_line(&b);
+    let dates = [
+        "1/2/2026",
+        "1/2/26",
+        "2026-01-02",
+        "2-Jan",
+        "Jan-26",
+        "1.2.2026",
+        "02.01.26",
+        "02.01",
+        "1:30",
+    ];
+    for semicolons in [false, true] {
+        for title in ["X", "Rate", "Amount Formula"] {
+            for v in dates {
+                if v == "02.01" && !semicolons {
+                    continue; // 2.01, anywhere a comma separates
+                }
+                let mut book = exported(&b, Format::Csv);
+                let t = &mut book.tables[0];
+                t.decimal_comma = semicolons;
+                let r = row_of(t, d.id);
+                put(t, r, title, text(v));
+                let r = the_review(&b, &book);
+                let c = r
+                    .changes
+                    .iter()
+                    .find(|c| c.id.starts_with(&format!("{}.", d.id)));
+                let c = c.unwrap_or_else(|| panic!("{title} {v}: nothing said"));
+                assert!(c.problem.is_some(), "{title} {v} {semicolons}: {c:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_number_over_a_formula_is_never_ticked_unasked() {
+    let b = field_station();
+    let d = formula_line(&b);
+    for edits in [
+        vec![("Amount Formula", num("14"))],
+        vec![("Amount Formula", text("14"))],
+        vec![("Amount Formula", text("7 * 2"))],
+        vec![("Amount Formula", num("14")), ("Amount", num("14"))],
+    ] {
+        let mut book = xlsx(&b);
+        for (title, v) in &edits {
+            set(&mut book, d.id, title, v.clone());
+        }
+        let r = the_review(&b, &book);
+        assert_eq!(r.changes.len(), 1);
+        assert!(!r.changes[0].ticked, "{edits:?}");
+        assert_eq!(r.changes[0].why, [Why::ReplacesFormula], "{edits:?}");
+    }
+    let mut b = b.clone();
+    edit::set_global(&mut b, "ZZ_TEST", "SHOOT_DAYS * 2").unwrap();
+    for (title, v) in [("Formula", num("9")), ("Value", num("9"))] {
+        let mut book = xlsx(&b);
+        let t = table(&mut book, "Globals");
+        let r = (1..t.rows.len()).find(|&r| t.cell(r, 0).text() == "ZZ_TEST");
+        put(t, r.unwrap(), title, v);
+        let r = the_review(&b, &book);
+        assert_eq!(r.changes.len(), 1);
+        assert!(!r.changes[0].ticked, "{title}");
+    }
+}
+
+#[test]
+fn columns_that_cant_be_read_are_listed() {
+    let b = field_station();
+    let d = plain_line(&b);
+    let mut book = xlsx(&b);
+    set(&mut book, d.id, "Rate", num("77"));
+    let t = table(&mut book, "Detail");
+    put(t, 0, "Rate", text("Rate (USD)"));
+    let r = said(&the_review(&b, &book));
+    assert_eq!(r["missing_columns"], serde_json::json!(["Rate"]));
+    assert_eq!(r["extra_columns"], serde_json::json!(["Rate (USD)"]));
+
+    let mut book = xlsx(&b);
+    let t = table(&mut book, "Detail");
+    t.rows[0].push(text("rate"));
+    t.rows[0].push(Value::Empty);
+    t.rows[0].push(Value::Empty);
+    let wide = t.rows[0].len();
+    t.rows[1].resize(wide, Value::Empty);
+    *t.rows[1].last_mut().unwrap() = text("my new rate");
+    let last = method_format::export::xlsx::column_name(t.rows[0].len() - 1);
+    let r = said(&the_review(&b, &book));
+    assert_eq!(r["repeated_columns"], serde_json::json!(["Rate"]));
+    assert_eq!(r["extra_columns"], serde_json::json!([last]));
+
+    // Even those it knows its own by.
+    for title in ["Account", "Description", "Kind"] {
+        let mut book = xlsx(&b);
+        put(table(&mut book, "Detail"), 0, title, text("Renamed"));
+        let r = said(&the_review(&b, &book));
+        assert_eq!(r["missing_columns"], serde_json::json!([title]));
+    }
+    let mut book = xlsx(&b);
+    put(table(&mut book, "Globals"), 0, "Value", text("Renamed"));
+    let r = said(&the_review(&b, &book));
+    assert_eq!(r["missing_columns"], serde_json::json!(["Globals: Value"]));
+    let r = said(&the_review(&b, &xlsx(&b)));
+    for k in [
+        "missing_columns",
+        "repeated_columns",
+        "extra_columns",
+        "other_sheets",
+    ] {
+        assert_eq!(r[k], serde_json::json!([]), "{k}");
+    }
+    // Two Row ID columns: which is which?
+    let mut book = xlsx(&b);
+    table(&mut book, "Detail").rows[0].push(text("row id"));
+    assert!(review(&b, &book).unwrap_err().contains("Row ID"));
+}
+
+#[test]
+fn which_sheet_was_read_is_said() {
+    let b = field_station();
+    let d = plain_line(&b);
+    let mut book = xlsx(&b);
+    let mut copy = table(&mut book, "Detail").clone();
+    copy.name = "Copy".into();
+    book.tables.insert(0, copy);
+    set(&mut book, d.id, "Rate", num("77"));
+    // `set` edits the sheet called Detail, which is the one read.
+    let r = the_review(&b, &book);
+    assert_eq!(r.changes.len(), 1);
+    let r = said(&r);
+    assert_eq!(r["sheet"], "Detail");
+    assert_eq!(r["other_sheets"], serde_json::json!(["Copy"]));
+    // Globals under another name, and none.
+    let mut book = xlsx(&b);
+    table(&mut book, "Globals").name = "Variables".into();
+    assert_eq!(said(&the_review(&b, &book))["globals_sheet"], "Variables");
+    book.tables.retain(|t| t.name != "Variables");
+    assert!(said(&the_review(&b, &book))["globals_sheet"].is_null());
+}
+
+#[test]
+fn what_else_isnt_read_is_listed() {
+    let b = field_station();
+    let d = formula_line(&b);
+    for (title, v, skip) in [
+        ("Amount Formula", Value::Empty, "formula_cleared"),
+        ("Included", text("No"), "included"),
+        ("Account Name", text("Renamed"), "account"),
+        ("Category", text("99"), "account"),
+    ] {
+        let mut book = xlsx(&b);
+        set(&mut book, d.id, title, v);
+        let r = the_review(&b, &book);
+        assert!(r.changes.is_empty(), "{title}");
+        assert_eq!(said(&r)["skipped"][0]["skip"], skip, "{title}");
+    }
+    let mut b = b.clone();
+    edit::set_global(&mut b, "ZZ_TEST", "SHOOT_DAYS * 2").unwrap();
+    let mut book = xlsx(&b);
+    let t = table(&mut book, "Globals");
+    let r = (1..t.rows.len()).find(|&r| t.cell(r, 0).text() == "ZZ_TEST");
+    put(t, r.unwrap(), "Formula", Value::Empty);
+    let r = said(&the_review(&b, &book));
+    assert_eq!(r["skipped"][0]["skip"], "formula_cleared");
+}
+
+/// Account 10-01 in a CSV becomes 1-Oct in a spreadsheet program. The lines
+/// are still found (else the sheet would be offered as new lines), and it
+/// isn't called a sort.
+#[test]
+fn accounts_turned_into_dates_in_a_csv_still_find_their_lines() {
+    let b = field_station();
+    let d = plain_line(&b);
+    let mut book = exported(&b, Format::Csv);
+    let t = &mut book.tables[0];
+    for r in 1..t.rows.len() {
+        put(t, r, "Account", text("1-Oct"));
+    }
+    let r = row_of(t, d.id);
+    put(t, r, "Rate", text("77"));
+    let r = the_review(&b, &book);
+    assert!(!r.sorted && !r.foreign);
+    assert_eq!(r.changes.len(), 1, "{:?}", r.changes);
+    assert!(!r.changes[0].ticked);
+}
+
+/// Sorted by each column, with the Row IDs left behind; and each column
+/// sorted on its own.
+#[test]
+fn no_sort_ticks_a_change() {
+    let b = field_station();
+    let t = table(&mut xlsx(&b), "Detail").clone();
+    let titles: Vec<String> = t.rows[0].iter().map(|v| v.text().to_string()).collect();
+    for by in &titles {
+        let c = col(&t, by);
+        let mut order: Vec<usize> = (0..t.rows.len() - 1).collect();
+        order.sort_by_key(|r| t.cell(r + 1, c).text().to_string());
+        let sorted = |r: usize, _| order[r];
+        let tick = |but: &[&str]| {
+            let book = rearranged(&b, but, &sorted);
+            review(&b, &book).unwrap().map_or(0, |r| ticked(&r).len())
+        };
+        for but in [&IDS[..], &["Row ID", linecheck::LINE_CHECK, "Fringe Range"]] {
+            assert_eq!(tick(but), 0, "by {by}, but {but:?}");
+        }
+        let others: Vec<&str> = titles
+            .iter()
+            .map(String::as_str)
+            .filter(|x| x != by)
+            .collect();
+        if by != "Row ID" && by != linecheck::LINE_CHECK {
+            assert_eq!(tick(&others), 0, "{by} alone");
+        }
+    }
 }

@@ -5806,9 +5806,20 @@ changes what is ticked.
   tab-delimited files keep their columns, since other programs read them by position. The budget file is unchanged.
 - **Unticked means unchanged.** Applying names each change with the value it replaces; if the budget has moved on since
   the review, nothing is applied. It is one undo step.
-- **Not ticked unasked**: a number in place of a formula, and a blank cell (which may be a formula the spreadsheet never
+- **Not ticked unasked**: a number (or a sum of numbers) in place of a formula, in either column or on Globals, and a blank cell (which may be a formula the spreadsheet never
   worked out). **Can't be ticked**: a formula and a value that were both changed and disagree, what isn't a number, a
   name the budget doesn't have, a spreadsheet's error.
+- **Sorted without its Row IDs**, a sheet gives each line another's figures, and the Line Check, left behind with the
+  IDs, still agrees. So a row whose account, kind or line number isn't its line's starts unticked; and when several rows'
+  are, when descriptions have moved to other lines, or when a column's changes are its own cells in another order,
+  nothing is ticked and the review says why.
+- **When many lines change, nothing starts ticked** (ten or more and over a quarter of the rows, or three or more and
+  over half). That is more often something that happened to a whole column than a decision about every line, and Tick
+  All is one click when it was.
+- **A date is never a number.** 1/2 typed into a spreadsheet's cell is saved as 46024. The .xlsx reader notes which cells
+  are shown as dates or times, and those can't be ticked; nor can a date's text in a CSV.
+- **What wasn't read is said**: the export's columns that are missing or there twice, columns that aren't the
+  export's, which sheet was read when several would do, and a formula cleared beside its value.
 - **Numbers are compared to 15 digits**, which is all a spreadsheet keeps, so saving the file there changes nothing.
 - **Read**: description, amount, X, rate, 4X, their units, currency, fringes, groups, set, location, and globals.
   Totals, notes, accounts, row kinds and fringe ranges aren't; an edit to one is listed as not applied.

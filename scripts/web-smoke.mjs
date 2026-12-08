@@ -841,6 +841,7 @@ async function main() {
         return d && { boxes: boxes.length, ticked: boxes.filter((b) => b.checked).length, off: ok.disabled, ok: ok.textContent, text: d.innerText, focus: document.activeElement.textContent, wide: d.scrollWidth <= d.clientWidth + 1 };
       })()`;
       const seen = await until('the review of an edited export', `(() => { const s = ${SEEN}; return s && s.text.includes('Grand total:') ? s : null; })()`, 10_000);
+      if (!seen.text.includes('by that name') || !seen.text.includes('Amount Formula, Amount,')) fail(`the review doesn't list the columns it couldn't read: ${seen.text}`);
       if (seen.boxes !== 1 || seen.ticked !== 0 || !seen.off || seen.focus !== 'Cancel' || !seen.wide) fail(`the review of an edited export: ${JSON.stringify(seen)}`);
       await evaluate(`document.querySelector('.su-dialog tbody input').click()`);
       const on = await until('the ticked change', `(() => { const s = ${SEEN}; return s && !s.off ? s : null; })()`, 10_000);
