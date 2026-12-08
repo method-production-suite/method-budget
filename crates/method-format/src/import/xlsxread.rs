@@ -731,7 +731,7 @@ mod tests {
         }
         s.push_str("</sheetData></worksheet>");
         let mut text = 0;
-        let t = worksheet(&s, &[], &mut text).unwrap();
+        let t = worksheet(&s, &[], None, &mut text).unwrap();
         assert!(t.truncated);
         let cells: usize = t.rows.iter().map(Vec::len).sum();
         assert!(cells <= crate::import::MAX_CELLS, "{cells}");
@@ -743,7 +743,7 @@ mod tests {
         }
         s.push_str("</sheetData></worksheet>");
         let mut text = 0;
-        let t = worksheet(&s, &[long], &mut text).unwrap();
+        let t = worksheet(&s, &[long], None, &mut text).unwrap();
         assert!(t.truncated);
         assert!(text <= crate::import::MAX_TEXT_BYTES);
         assert!(t.rows.len() < 5_000);
