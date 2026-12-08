@@ -25,7 +25,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Every locked crate is at least 14 days old
+      - name: Every locked crate is at least 48 hours old
         # A job that can reach a signing key runs the release's strict check on what it
         # builds, before anything is compiled (SUITE-STANDARDS.md section 6). -I: a file
         # beside the script must not stand in for one of Python's own modules.

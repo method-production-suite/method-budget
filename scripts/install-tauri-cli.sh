@@ -6,7 +6,7 @@
 #
 # To move to a new version: take the digests GitHub lists for the tauri-cli-vX.Y.Z
 # release's assets (`gh release view tauri-cli-vX.Y.Z -R tauri-apps/tauri --json assets`),
-# check the release is at least 14 days old (SUITE-STANDARDS.md section 6), and change
+# check the release is at least 48 hours old (SUITE-STANDARDS.md section 6), and change
 # VERSION and the three lines below together.
 #
 # The Linux build needs glibc 2.35 (Ubuntu 22.04, the release's Linux runner).

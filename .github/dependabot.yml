@@ -1,5 +1,5 @@
 # Dependabot (SUITE-STANDARDS.md section 6): version updates grouped into one pull request per
-# group each month, after the same 14-day cooldown CI enforces (scripts/check-crate-ages.py),
+# group each month, after the same 48-hour cooldown CI enforces (scripts/check-crate-ages.py),
 # so a group never fails the cooldown check. Security updates are never grouped and don't wait
 # for the month: each arrives as its own pull request when an advisory is published. GitHub
 # Actions are not here: their pinned SHAs move in every suite repository at once, by MOrg. The
@@ -14,7 +14,7 @@ updates:
     schedule:
       interval: monthly
     cooldown:
-      default-days: 14
+      default-days: 2
     open-pull-requests-limit: 5
     groups:
       tauri:

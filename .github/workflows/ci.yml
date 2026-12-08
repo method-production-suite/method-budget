@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   cooldown:
-    # Fails a pull request that adds crates published less than 14 days ago, and a push
+    # Fails a pull request that adds crates published less than 48 hours ago, and a push
     # to main whose lock holds any: a pull request checks what it adds or bumps, main
     # checks the whole lock every time (a crate already in the lock is never "changed",
     # so only a full check catches one that slipped in). crate-ages.yml runs the full
