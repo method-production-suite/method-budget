@@ -56,5 +56,5 @@ on demand), uploading any crashing inputs as artifacts.
 ## Dependencies
 
 `fuzz/Cargo.lock` is separate from the workspace's and holds to the same
-14-day cooldown: `python3 scripts/check-crate-ages.py --lock fuzz/Cargo.lock`
+48-hour cooldown: `python3 scripts/check-crate-ages.py --lock fuzz/Cargo.lock`
 (CI checks both locks).

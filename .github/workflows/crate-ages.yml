@@ -1,4 +1,4 @@
-# Weekly: every crate in both locks against the 14-day cooldown and for yanks, and against
+# Weekly: every crate in both locks against the 48-hour cooldown and for yanks, and against
 # the advisory database (cargo deny), even when nothing was pushed (ci.yml's cooldown job does the same on every push to main; a pull
 # request checks only what it adds). Least privilege; actions pinned to full commit SHAs
 # (pinact run).

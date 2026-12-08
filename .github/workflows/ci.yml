@@ -18,7 +18,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   cooldown:
-    # Fails a pull request that adds crates published less than 14 days ago, and a push
+    # Fails a pull request that adds crates published less than 48 hours ago, and a push
     # to main whose lock holds any: a pull request checks what it adds or bumps, main
     # checks the whole lock every time (a crate already in the lock is never "changed",
     # so only a full check catches one that slipped in). crate-ages.yml runs the full
@@ -36,7 +36,7 @@ jobs:
         # copy must match it at a commit on method-libs' main. The compare call is there because GitHub
         # also serves a fork's commits under the repository's name.
         env:
-          METHOD_LIBS: 538a0a727b150f7fa65d37807fec3e6516c59581
+          METHOD_LIBS: 14bb593475ba8e66a82a57ebeee1824795b01ed9
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail

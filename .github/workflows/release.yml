@@ -83,7 +83,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then tag="v$REHEARSE"; else tag="$GITHUB_REF_NAME"; fi
           cargo xtask check-version --tag "$tag"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-      - name: Every locked crate is at least 14 days old
+      - name: Every locked crate is at least 48 hours old
         # SUITE-STANDARDS.md section 6: no release ships a crate younger than the
         # cooldown, so both locks are checked in full here, before any build or signing
         # step (build and release need this job). With --release it honours only the

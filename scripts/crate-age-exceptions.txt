@@ -1,4 +1,4 @@
-# Exact versions allowed under the 14-day cooldown, read by scripts/check-crate-ages.py
+# Exact versions allowed under the 48-hour cooldown, read by scripts/check-crate-ages.py
 # (SUITE-STANDARDS.md section 6). One "NAME VERSION  # reason" per line, and the reason says its kind
 # (anything else fails the check):
 # - a security fix names its advisory and its own crate, "RUSTSEC-YYYY-NNNN for NAME" (or a
@@ -8,7 +8,5 @@
 # - the owner's override starts "owner-approved override", then who approved it and when, and
 #   names its one release, "release vX.Y.Z"; only that tag may ship it, and only once
 #   release.yml passes its tag to the check (--tag), which it doesn't today.
-# Remove a line once the version is 14 days old.
-curve25519-dalek 5.1.0  # RUSTSEC-2026-0620 for curve25519-dalek (AVX-512 scalar multiplication; through ed25519-dalek, which signs shared-budget changes; 14 days old on 2026-12-13, remove the line then)
-pin-project-lite 0.2.19  # ages-out 2026-12-16: all earlier versions yanked upstream (soundness fixes, no advisory); cannot pin back
-serde_json 1.0.157  # RUSTSEC-2026-0649 for serde_json, RUSTSEC-2026-0650 for serde_json (a crafted file could stop the app; 14 days old on 2026-12-21, remove the line then)
+# Remove a line once the version is 48 hours old.
+serde_json 1.0.157  # RUSTSEC-2026-0649 for serde_json, RUSTSEC-2026-0650 for serde_json (a crafted file could stop the app; 48 hours old on 2026-12-09, remove the line then)

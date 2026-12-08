@@ -3868,7 +3868,7 @@ untrusted (a budget file is data from anywhere).
 Tauri crates are pinned to exact versions and move as one set: Dependabot proposes them in a
 `tauri` group of their own, and that pull request also moves the Tauri CLI pin in
 `scripts/install-tauri-cli.sh`, by hand. Like every crate in
-`Cargo.lock`, they must be at least 14 days old when added (`python3 -I scripts/check-crate-ages.py --only-changed HEAD`).
+`Cargo.lock`, they must be at least 48 hours old when added (`python3 -I scripts/check-crate-ages.py --only-changed HEAD`).
 CI checks what a pull request adds, and the whole lock on every push to main and weekly
 (crate-ages.yml), so a young crate that slipped in is caught too.
 `tauri` uses `default-features = false` with only `wry`, `common-controls-v6`, `x11` and
