@@ -2068,9 +2068,10 @@ at one number that both pass are both left out and listed.
 version on, every signed change names, by hash, its author's change before it and the last one
 its author had from everyone else. So removing a person, or cancelling an invite, names exactly
 which of their changes had arrived: those stay on every computer, and a different change in the
-place of one of them is left out on every computer, whichever arrives first. A change that
-doesn't follow the ones it should is listed in the status panel ("It doesn't follow the changes
-it should, so it may have been put in place of another one."). Opening a budget doesn't start
+place of one of them is left out on every computer, whichever arrives first. In a
+budget first given roles in this version, a signed change that names none of this is left out and
+listed in the status panel ("It isn't linked to the changes before it as it should be, so it may
+have been put in place of another one."). Opening a budget doesn't start
 this; editing it does, and from then on it is history format 6, which Method Budget 0.10.0 and
 older can't read, so everyone sharing it updates together. Budgets without roles are not
 affected.

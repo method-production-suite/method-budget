@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use method_core::log::chain::Run;
 use method_core::log::hash::{sha256, sha256_hex};
 use method_core::log::{
     ActorId, Binding, Chain, Change, ChangeHash, ChangeId, Field, Frontier, Ids, Kind, ListKey,
@@ -639,10 +640,14 @@ struct FileChange {
     prev: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     deps: BTreeMap<String, u64>,
-    /// The hash of the last change each other actor in `deps` signed, or
-    /// several (the ends of their chain).
+    /// In a chained change, always: the hash of the last change each other
+    /// actor in `deps` signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    heads: Option<BTreeMap<String, String>>,
+    /// Exactly which changes a change that judges others had, for each actor
+    /// it judges: a hash, and the number down to which what it leads to counts.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    heads: BTreeMap<String, Vec<String>>,
+    saw: BTreeMap<String, Vec<(String, u64)>>,
     lamport: u64,
     time: String,
     label: String,
@@ -857,14 +862,16 @@ pub fn change_hash(c: &Change) -> ChangeHash {
 }
 
 fn file_change(c: &Change, sig: Option<String>) -> FileChange {
-    let heads = c.chain.iter().flat_map(|c| &c.heads);
+    let chain = c.chain.as_ref();
+    let runs = |runs: &[Run]| runs.iter().map(|r| (r.end.hex(), r.from)).collect();
     FileChange {
         actor: c.actor.hex(),
         seq: c.seq,
-        prev: c.chain.as_ref().and_then(|c| c.prev).map(|h| h.hex()),
-        heads: heads
-            .map(|(a, h)| (a.hex(), h.iter().map(ChangeHash::hex).collect()))
-            .collect(),
+        prev: chain.and_then(|c| c.prev).map(|h| h.hex()),
+        heads: chain.map(|c| c.heads.iter().map(|(a, h)| (a.hex(), h.hex())).collect()),
+        saw: chain
+            .map(|c| c.saw.iter().map(|(a, r)| (a.hex(), runs(r))).collect())
+            .unwrap_or_default(),
         deps: c.deps.0.iter().map(|(a, s)| (a.hex(), *s)).collect(),
         lamport: c.lamport,
         time: c.time.clone(),
@@ -885,17 +892,33 @@ pub fn change_from_json(line: &str) -> Result<Change, String> {
         );
     }
     let hash = |h: &str| ChangeHash::parse(h).ok_or_else(|| format!("bad hash {h:?}"));
-    let prev = f.prev.as_deref().map(hash).transpose()?;
-    let heads = f
-        .heads
-        .iter()
-        .map(|(a, h)| {
-            let actor = ActorId::parse(a).ok_or_else(|| format!("bad actor {a:?}"))?;
-            let hashes = h.iter().map(|h| hash(h)).collect::<Result<_, _>>()?;
-            Ok((actor, hashes))
-        })
-        .collect::<Result<BTreeMap<_, _>, String>>()?;
-    let chain = (prev.is_some() || !heads.is_empty()).then_some(Chain { prev, heads });
+    let actor = |a: &str| ActorId::parse(a).ok_or_else(|| format!("bad actor {a:?}"));
+    let chain = match f.heads {
+        Some(heads) => Some(Chain {
+            prev: f.prev.as_deref().map(hash).transpose()?,
+            heads: heads
+                .iter()
+                .map(|(a, h)| Ok((actor(a)?, hash(h)?)))
+                .collect::<Result<_, String>>()?,
+            saw: f
+                .saw
+                .iter()
+                .map(|(a, runs)| {
+                    let runs = runs.iter().map(|(end, from)| {
+                        Ok(Run {
+                            end: hash(end)?,
+                            from: *from,
+                        })
+                    });
+                    Ok((actor(a)?, runs.collect::<Result<_, String>>()?))
+                })
+                .collect::<Result<_, String>>()?,
+        }),
+        None if f.prev.is_some() || !f.saw.is_empty() => {
+            return Err("a chained change has heads".into())
+        }
+        None => None,
+    };
     Ok(Change {
         actor: ActorId::parse(&f.actor).ok_or_else(|| format!("bad actor {:?}", f.actor))?,
         seq: f.seq,
@@ -2946,6 +2969,38 @@ mod tests {
         for c in log.changes() {
             let line = change_to_json(c);
             assert_eq!(&change_from_json(&line).unwrap(), c);
+        }
+    }
+
+    /// An unsigned change's line is rebuilt from what was read, and no
+    /// signature checks it, but changes are named by its hash (decisions.md,
+    /// entry 104): written any other way, it would be taken for another change
+    /// by the next version. The lines here, one with every type of value and
+    /// one with each op such a change could hold, are as people's folders have
+    /// them. If this fails, the new version must write the old form.
+    #[test]
+    fn an_unsigned_change_keeps_its_hash() {
+        let place = r#"{"parent":"root","list":"topsheet","pos":"1/0101010101010101010101010101010101010101010101010101010101010101/1/0","node":{"side":"right"}}"#;
+        let id = "00000000000000000000000000000007";
+        let who = "02".repeat(32);
+        let line = format!(
+            r#"{{"actor":"{}","seq":2,"deps":{{"{who}":4}},"lamport":9,"time":"2026-10-12T14:03:22Z","label":"Ops","ops":[{{"op":"create","entity":"{id}","kind":"category","place":{place},"fields":{{"name":"N"}}}},{{"op":"set","entity":"{id}","field":"name","value":{{"dec":"1.5"}}}},{{"op":"move","entity":"{id}","place":{place}}},{{"op":"delete","entity":"{id}"}},{{"op":"restore","entity":"{id}"}},{{"op":"add","entity":"{id}","field":"groups","member":{{"ref":"{id}"}}}},{{"op":"remove","entity":"{id}","field":"groups","member":{{"text":"t"}},"seen":["1/{who}/1/0"]}},{{"op":"grant","actor":"{who}","role":"department","scope":["{id}"]}},{{"op":"acts_for","person":"{who}"}},{{"op":"revoke","actor":"{who}"}}]}}"#,
+            "01".repeat(32)
+        );
+        let values = include_str!("../tests/fixtures/log/unsigned-values.json");
+        for (line, hash) in [
+            (
+                values,
+                "7a978efdaeb8ed097f535786b06aac0ac3fe82e42d20755ab07408de3e82cc64",
+            ),
+            (
+                line.as_str(),
+                "f53fbd67b3997cc5478114ecaa8a38bf84b7c04ac422251ddf28ec90246ddde9",
+            ),
+        ] {
+            let c = change_from_json(line).unwrap();
+            assert_eq!(change_to_json(&c), line);
+            assert_eq!(change_hash(&c).hex(), hash);
         }
     }
 

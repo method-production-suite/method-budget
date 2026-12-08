@@ -36,7 +36,7 @@ pub mod sign;
 pub mod state;
 pub mod undo;
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -130,6 +130,12 @@ pub mod refused {
     pub const CHAIN: &str = "chain: ";
     /// A Lamport clock too far above its dependencies' ([`MAX_CLOCK_STEP`]).
     pub const CLOCK: &str = "clock: ";
+
+    /// Whether a change was refused over its clock, which what else has
+    /// arrived decides.
+    pub(super) fn by_clock(why: &str) -> bool {
+        why.starts_with(CLOCK) || why.strip_prefix(INVITE) == Some(super::invite::why::LAMPORT)
+    }
 }
 
 /// How far a change's Lamport clock may be above the highest clock among the
@@ -225,8 +231,6 @@ pub struct Log {
     chains: Chains,
     /// The hash of each change applied.
     hashes: BTreeMap<ChangeId, ChangeHash>,
-    /// Each actor's first chained change applied.
-    chained: BTreeMap<ActorId, u64>,
     /// What [`Log::last_signed`] found last for each actor, and as of when.
     #[allow(clippy::type_complexity)]
     signed: RefCell<BTreeMap<ActorId, ((ActorId, u64, u64, u64), Option<ChangeHash>)>>,
@@ -246,6 +250,149 @@ impl fmt::Debug for Log {
             .field("rejected", &self.rejected.len())
             .field("signs", &self.signer.is_some())
             .finish()
+    }
+}
+
+/// Which of one person's changes a change names, one a number
+/// (decisions.md, entry 104).
+struct Picks<'a> {
+    log: &'a Log,
+    /// Who names them.
+    by: ActorId,
+    who: ActorId,
+    /// What `who` signs with.
+    key: Option<PublicKey>,
+    /// `who`'s changes that aren't in effect, by number. One refused over its
+    /// clock isn't among them: another change's could let it in.
+    out: BTreeMap<u64, Vec<&'a Change>>,
+    /// What `by`'s changes lead to, and the owner's, once it is needed.
+    named: OnceCell<[BTreeMap<u64, ChangeHash>; 2]>,
+}
+
+impl<'a> Picks<'a> {
+    fn new(log: &'a Log, by: ActorId, who: ActorId, key: Option<PublicKey>) -> Picks<'a> {
+        let mut out: BTreeMap<u64, Vec<&Change>> = BTreeMap::new();
+        for (c, why) in log.rejected.iter().chain(&log.forks) {
+            if c.actor == who && !refused::by_clock(why) {
+                out.entry(c.seq).or_default().push(c);
+            }
+        }
+        Picks {
+            log,
+            by,
+            who,
+            key,
+            out,
+            named: OnceCell::new(),
+        }
+    }
+
+    /// The change named under number `seq`: the one in effect; else the one
+    /// `who` signed, and of several the one that `by`'s earlier changes lead
+    /// to, or else the owner's, or none; else, with `unsigned`, the only one
+    /// that is neither signed nor chained.
+    fn at(&self, seq: u64, unsigned: bool) -> Option<ChangeHash> {
+        let id = ChangeId {
+            actor: self.who,
+            seq,
+        };
+        if let Some(c) = self.log.changes.get(&id) {
+            let hash = self.log.hashes.get(&id).copied();
+            return hash.filter(|_| unsigned || c.sig.is_some());
+        }
+        let verifier = self.log.verifier.as_ref()?;
+        let out = || self.out.get(&seq).into_iter().flatten();
+        let signed: BTreeSet<ChangeHash> = out()
+            .filter(|c| self.key.is_some_and(|k| verifier.verify(&k, c)))
+            .map(|c| verifier.hash(c))
+            .collect();
+        let only = |set: &BTreeSet<ChangeHash>| set.first().copied().filter(|_| set.len() == 1);
+        match signed.len() {
+            0 if unsigned => only(
+                &out()
+                    .filter(|c| c.sig.is_none() && c.chain.is_none())
+                    .map(|c| verifier.hash(c))
+                    .collect(),
+            ),
+            0 => None,
+            1 => only(&signed),
+            _ => self
+                .named
+                .get_or_init(|| {
+                    let owner = self.log.state.owner().unwrap_or(self.by);
+                    [self.named_by(self.by), self.named_by(owner)]
+                })
+                .iter()
+                .find_map(|n| n.get(&seq).copied().filter(|h| signed.contains(h))),
+        }
+    }
+
+    /// What `by`'s changes lead to of `who`'s: at each number, the hash the
+    /// first of them that gets there leads to.
+    fn named_by(&self, by: ActorId) -> BTreeMap<u64, ChangeHash> {
+        let log = self.log;
+        let key = log.key_signing(by);
+        let theirs = |c: &&Change| {
+            log.changes.get(&c.id()) == Some(*c)
+                || (log.verifier.as_ref()).is_some_and(|v| key.is_some_and(|k| v.verify(&k, c)))
+        };
+        let mut own: Vec<&Change> = log
+            .all_taken()
+            .filter(|c| c.actor == by && c.chain.is_some())
+            .filter(theirs)
+            .collect();
+        own.sort_by_key(|c| c.seq);
+        let mut out = BTreeMap::new();
+        let mut followed = BTreeSet::new();
+        for chain in own.iter().filter_map(|c| c.chain.as_ref()) {
+            let last = if self.who == by {
+                chain.prev
+            } else {
+                chain.heads.get(&self.who).copied()
+            };
+            let runs = chain.saw.get(&self.who).into_iter().flatten();
+            for (end, from) in runs.map(|r| (r.end, r.from)).chain(last.map(|h| (h, 1))) {
+                for (seq, hash) in log.chains.follow(self.who, from, u64::MAX, end) {
+                    out.entry(seq).or_insert(hash);
+                    // Where a change leads is the same each time.
+                    if from == 1 && !followed.insert(hash) {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Every change named, numbered `upto` at most, as runs. With `chained`,
+    /// only chained ones.
+    fn runs(&self, upto: u64, chained: bool) -> Vec<chain::Run> {
+        let chains = &self.log.chains;
+        let mut picks: BTreeMap<u64, ChangeHash> = chains
+            .numbers(self.who, upto)
+            .filter_map(|seq| Some((seq, self.at(seq, !chained)?)))
+            .collect();
+        if chained {
+            let id = |seq| ChangeId {
+                actor: self.who,
+                seq,
+            };
+            picks.retain(|seq, hash| chains.chained(id(*seq), *hash));
+        }
+        let mut out = Vec::new();
+        while let Some((at, end)) = picks.pop_last() {
+            let mut from = at;
+            for (seq, hash) in chains.follow(self.who, 1, at, end).skip(1) {
+                // Another change was picked there, or none.
+                if picks.get(&seq) != Some(&hash) {
+                    break;
+                }
+                picks.remove(&seq);
+                from = seq;
+            }
+            out.push(chain::Run { end, from });
+        }
+        out
     }
 }
 
@@ -273,7 +420,6 @@ impl Log {
             fold_due: false,
             chains: Chains::default(),
             hashes: BTreeMap::new(),
-            chained: BTreeMap::new(),
             signed: RefCell::default(),
             folding: false,
             unchained: false,
@@ -556,32 +702,106 @@ impl Log {
     }
 
     /// What `change`, signed with `key`, names by hash, as this log took
-    /// things in: the last change its author signed before it, and the last
-    /// each actor in its `deps` signed, or every end of their chain in a
-    /// change that judges others. None without anything to hash with.
+    /// things in. None without anything to hash with.
     #[doc(hidden)]
     pub fn chain_for(&self, change: &Change, key: PublicKey) -> Option<Chain> {
         self.verifier.as_ref()?;
-        let full = chain::judges(change);
-        let before = change.seq.saturating_sub(1);
-        let prev = self.last_signed(change.actor, before, Some(key));
-        let heads: BTreeMap<ActorId, Vec<ChangeHash>> = change
-            .deps
-            .0
-            .iter()
-            .filter(|(a, s)| **a != change.actor && **s > 0)
-            .map(|(a, s)| {
-                let ends = if full {
-                    self.ends(*a, *s)
-                } else {
-                    self.last_signed(*a, *s, None).into_iter().collect()
-                };
-                (*a, ends)
-            })
-            .filter(|(_, ends)| !ends.is_empty())
+        let by = change.actor;
+        let others = || change.deps.0.iter().filter(move |(a, _)| **a != by);
+        let mut saw = BTreeMap::new();
+        for op in &change.ops {
+            let invites: Vec<Uid> = match op {
+                Op::Revoke { actor } => {
+                    let key = self.key_signing(*actor);
+                    for who in self.programs_of(*actor, key) {
+                        let upto = change.deps.get(&who);
+                        saw.insert(who, Picks::new(self, by, who, key).runs(upto, false));
+                    }
+                    self.invites_by(*actor)
+                }
+                Op::CancelInvite { invite } => vec![*invite],
+                _ => Vec::new(),
+            };
+            self.saw_claims(by, &invites, &mut saw);
+        }
+        // The owner's first role judges what everyone chained before it.
+        if self.state.owner() == Some(by) && self.bounds.roles.is_none() && change.grants() {
+            for (who, upto) in others() {
+                let key = self.key_signing(*who);
+                saw.entry(*who)
+                    .or_insert_with(|| Picks::new(self, by, *who, key).runs(*upto, true));
+            }
+        }
+        Some(Chain {
+            prev: self.last_signed(by, by, change.seq.saturating_sub(1), Some(key)),
+            heads: others()
+                .filter_map(|(a, s)| Some((*a, self.last_signed(by, *a, *s, None)?)))
+                .collect(),
+            saw,
+        })
+    }
+
+    /// Every change taken in: in effect, refused or one of a fork.
+    fn all_taken(&self) -> impl Iterator<Item = &Change> {
+        let out = self.rejected.iter().chain(&self.forks);
+        self.changes.values().chain(out.map(|(c, _)| c))
+    }
+
+    /// `person` and their programs: every actor with a change saying it
+    /// writes for them, signed with their key, in effect or not.
+    fn programs_of(&self, person: ActorId, key: Option<PublicKey>) -> BTreeSet<ActorId> {
+        let mut out = BTreeSet::from([person]);
+        if let (Some(key), Some(verifier)) = (key, &self.verifier) {
+            out.extend(
+                self.all_taken()
+                    .filter(|c| {
+                        c.ops
+                            .iter()
+                            .any(|op| matches!(op, Op::ActsFor { person: p } if *p == person))
+                    })
+                    .filter(|c| verifier.verify(&key, c))
+                    .map(|c| c.actor),
+            );
+        }
+        out.extend(
+            self.state
+                .links()
+                .keys()
+                .filter(|a| self.person_of(**a) == person),
+        );
+        out
+    }
+
+    /// The invites `person`, or a program of theirs, made.
+    fn invites_by(&self, person: ActorId) -> Vec<Uid> {
+        self.state
+            .invites()
+            .values()
+            .filter(|r| access::person_at(&self.state, r.by, &r.deps) == person)
+            .map(|r| r.id)
+            .collect()
+    }
+
+    /// Adds the claims of `invites` this log has, by actors not in `saw`.
+    fn saw_claims(
+        &self,
+        by: ActorId,
+        invites: &[Uid],
+        saw: &mut BTreeMap<ActorId, Vec<chain::Run>>,
+    ) {
+        let claims: BTreeSet<ChangeId> = self
+            .all_taken()
+            .filter(|c| c.claim().is_some_and(|(i, _)| invites.contains(&i)))
+            .map(Change::id)
+            .filter(|id| !saw.contains_key(&id.actor))
             .collect();
-        // One that names nothing is the budget's first signed change.
-        (prev.is_some() || !heads.is_empty()).then_some(Chain { prev, heads })
+        for id in claims {
+            let picks = Picks::new(self, by, id.actor, self.key_signing(id.actor));
+            if let Some(end) = picks.at(id.seq, false) {
+                let run = chain::Run { end, from: id.seq };
+                saw.entry(id.actor).or_default().push(run);
+            }
+        }
     }
 
     /// The key `actor`'s changes are signed with: the one published in their
@@ -607,63 +827,35 @@ impl Log {
             .then_some(key)
     }
 
-    /// The change `actor` signed with `key` under number `seq`: the one in
-    /// effect, or else the first taken in.
-    fn signed_at(&self, actor: ActorId, seq: u64, key: PublicKey) -> Option<ChangeHash> {
-        let id = ChangeId { actor, seq };
-        if let Some(c) = self.changes.get(&id) {
-            return c.sig.and_then(|_| self.hashes.get(&id).copied());
-        }
-        let verifier = self.verifier.as_ref()?;
-        self.rejected
-            .iter()
-            .chain(&self.forks)
-            .map(|(c, _)| c)
-            .find(|c| c.id() == id && c.sig.is_some() && verifier.verify(&key, c))
-            .map(|c| verifier.hash(c))
-    }
-
     /// The last change `actor` signed, numbered `upto` at most, with `key`
-    /// (none: the key they sign with). In effect or not: that can turn, and
-    /// what a change names must not turn with it.
-    fn last_signed(&self, actor: ActorId, upto: u64, key: Option<PublicKey>) -> Option<ChangeHash> {
+    /// (none: the key they sign with), as a change by `by` names it. In effect
+    /// or not: that can turn, and what a change names must not turn with it.
+    fn last_signed(
+        &self,
+        by: ActorId,
+        actor: ActorId,
+        upto: u64,
+        key: Option<PublicKey>,
+    ) -> Option<ChangeHash> {
         // The usual case, at no cost: the number's change is in effect.
         let id = ChangeId { actor, seq: upto };
         if self.changes.get(&id).is_some_and(|c| c.sig.is_some()) {
             return self.hashes.get(&id).copied();
         }
-        let at = (actor, upto, self.chains.count(actor), self.folds);
+        let at = (by, upto, self.chains.count(actor), self.folds);
         let cached = self.signed.borrow().get(&actor).copied();
         if let Some((_, hash)) = cached.filter(|(a, _)| *a == at) {
             return hash;
         }
-        let hash = key.or_else(|| self.key_signing(actor)).and_then(|key| {
+        let key = key.or_else(|| self.key_signing(actor));
+        let hash = key.and_then(|key| {
+            let picks = Picks::new(self, by, actor, Some(key));
             self.chains
                 .numbers(actor, upto)
-                .find_map(|seq| self.signed_at(actor, seq, key))
+                .find_map(|seq| picks.at(seq, false))
         });
         self.signed.borrow_mut().insert(actor, (at, hash));
         hash
-    }
-
-    /// The ends of `actor`'s chain, numbered `upto` at most: changes they
-    /// signed, one a number, that lead to every chained one of theirs here.
-    fn ends(&self, actor: ActorId, upto: u64) -> Vec<ChangeHash> {
-        let Some(key) = self.key_signing(actor) else {
-            return Vec::new();
-        };
-        let mut covered = chain::Trace::default();
-        let mut out = Vec::new();
-        for seq in self.chains.numbers(actor, upto) {
-            let Some(hash) = self.signed_at(actor, seq, key) else {
-                continue;
-            };
-            if !covered.has(seq, hash, self.chains.chained(actor, seq, hash)) {
-                self.chains.follow(actor, upto, hash, &mut covered);
-                out.push(hash);
-            }
-        }
-        out
     }
 
     /// `change`'s hash, with the change counted among those taken in.
@@ -683,42 +875,20 @@ impl Log {
         if self.bounds.displaced(&self.chains, change, hash) {
             return Err(chain::why::DISPLACED);
         }
+        if self.bounds.must_chain(change) {
+            return Err(chain::why::MISSING);
+        }
         let Some(c) = &change.chain else {
-            // Whoever has made a chained change, or seen one, reads this
-            // format, so they chain theirs. What they saw counts where that
-            // number was only ever taken by a chained change: they may have
-            // seen the other one.
-            let seen = self.chained.iter().any(|(a, s)| {
-                (*a == change.actor && change.seq > *s)
-                    || (*s..=change.deps.get(a)).any(|s| self.chains.surely_chained(*a, s))
-            });
-            return if seen {
-                Err(chain::why::MISSING)
-            } else {
-                Ok(())
-            };
+            return Ok(());
         };
         if change.sig.is_none() {
             return Err(chain::why::UNSIGNED);
         }
         if c.heads
-            .iter()
-            .any(|(a, h)| h.is_empty() || *a == change.actor || change.deps.get(a) == 0)
+            .keys()
+            .any(|a| *a == change.actor || change.deps.get(a) == 0)
         {
             return Err(chain::why::MALFORMED);
-        }
-        // It follows a change that isn't here, and its author signed another
-        // with the number before it: a fork, until the one it names arrives.
-        if let Some(prev) = c.prev {
-            let id = ChangeId {
-                actor: change.actor,
-                seq: change.seq.saturating_sub(1),
-            };
-            if self.changes.get(&id).is_some_and(|c| c.sig.is_some())
-                && !self.chains.knows(change.actor, change.seq, prev)
-            {
-                return Err(chain::why::PREV);
-            }
         }
         Ok(())
     }
@@ -986,7 +1156,9 @@ impl Log {
     pub fn apply(&mut self, change: Change) -> Result<Applied, LogError> {
         let id = change.id();
         if self.frontier.includes(id) {
-            return self.contest(change);
+            let result = self.contest(change);
+            self.catch_up();
+            return result;
         }
         if !self.ready(&change) {
             // Two different changes with one number may both wait; the
@@ -997,8 +1169,7 @@ impl Log {
             return Ok(Applied::Pending);
         }
         let result = self.apply_now(change);
-        let unblocked = self.drain_pending();
-        self.settle_waiting_claims();
+        let unblocked = self.catch_up();
         result.map(|()| Applied::Applied { unblocked })
     }
 
@@ -1025,8 +1196,7 @@ impl Log {
             .collect();
         while std::mem::take(&mut self.fold_due) {
             self.refold();
-            self.drain_pending();
-            self.settle_waiting_claims();
+            self.catch_up();
         }
         self.holding_folds = false;
         // What a fold settled replaces what was said before it.
@@ -1196,10 +1366,6 @@ impl Log {
         if let Some(hash) = hash {
             self.hashes.insert(id, hash);
         }
-        if change.chain.is_some() {
-            let first = self.chained.entry(id.actor).or_insert(id.seq);
-            *first = id.seq.min(*first);
-        }
         self.changes.insert(id, change);
         if bounds != self.bounds && refold {
             let old = std::mem::replace(&mut self.bounds, bounds);
@@ -1257,7 +1423,6 @@ impl Log {
             }
             self.order.clear();
             self.hashes.clear();
-            self.chained.clear();
             self.frontier = Frontier::new();
             let mut fresh = Bounds::default();
             // In the order taken, each once its dependencies are in again (a
@@ -1348,6 +1513,20 @@ impl Log {
                 return;
             }
             self.bounds = fresh;
+        }
+    }
+
+    /// Takes in what was waiting and can go on now, until nothing more can:
+    /// a fold may let more of it.
+    fn catch_up(&mut self) -> usize {
+        let mut applied = 0;
+        loop {
+            let folds = self.folds;
+            applied += self.drain_pending();
+            self.settle_waiting_claims();
+            if self.folds == folds {
+                return applied;
+            }
         }
     }
 

@@ -1754,7 +1754,7 @@ segment, and every segment holding one has `format` 5. A program that reads only
 the folder as newer than it reads, as above. A log without roles never reaches 5.
 
 It is 6 from the first chained change on (decisions.md, entry 104): the computer writing the
-first change with `prev` or `heads` raises it before writing the segment, and every segment holding one
+first change with `heads` raises it before writing the segment, and every segment holding one
 has `format` 6; segments without one keep the format they were written at, byte for byte. A
 program that reads only version 5 (Method Budget 0.10.0 and older) refuses the folder as newer
 than it reads, as above. Opening a budget never raises it to 6: what a program writes by itself (a key, a
@@ -1788,7 +1788,8 @@ sequence, all by `actor`.
 | `seq` | This actor's count, from 1 with no gaps. `(actor, seq)` names the change. |
 | `prev` | In a chained change, the hash of the last change this actor signed before it (Chained changes), 64 hex characters. |
 | `deps` | The last `seq` the author had seen from each actor (a version vector; actors at 0 are left out). A reader holds a change until everything in `deps` has been applied. |
-| `heads` | In a chained change, for each other actor in `deps`, a list of hashes: the last change they signed, or every end of their chain (Chained changes). |
+| `heads` | In a chained change, always: for each other actor in `deps`, the hash of the last change they signed (Chained changes). |
+| `saw` | In a chained change that judges others: exactly which of their changes it had, for each actor it judges (Chained changes). |
 | `lamport` | 1 + the highest `lamport` the author had seen. Two writes to one field are settled by `(lamport, actor, seq, index)`: the higher wins everywhere. Wall clocks decide nothing. |
 | `time` | The author's wall clock, ISO 8601, shown but never used to order anything. |
 | `label` | What the person did, in the words the application's undo uses. |
@@ -1829,38 +1830,50 @@ isn't, or whose signature doesn't verify against its author's key, is refused an
 published key is refused too.
 
 **Chained changes** (decisions.md, entry 104). A signed change names by hash the changes it
-follows. A change's hash is the SHA-256 of its canonical line, its `sig` included, as a reader
-rebuilds it. `prev` is the last change its author signed with their key before it, in effect or
-not, and is left out when there is none. `heads` gives, for each other actor in `deps`, the last
-change that actor signed, as a list of one hash; an actor who signed nothing is left out. A
-change that judges others (one holding a `grant`, `revoke`, `invite`, `key` or `cancel_invite`)
-lists every end of that actor's chain it had: enough hashes to lead, by `prev`, to every chained
-change of theirs it had, one a number (the one in effect, or the first that arrived). A change
-that isn't signed with the actor's own key is never named. Both fields are within what is
-signed. A change with neither isn't chained, which the budget's first signed change never is.
+follows, and one that judges others says by hash exactly which of theirs it had. A change's hash
+is the SHA-256 of its canonical line, its `sig` included, as a reader rebuilds it, so an unsigned
+change's line, too, must be rebuilt the same by every version. A chained change has `heads`,
+empty or not; all three fields are within what is signed.
 
-What a chained change *had seen* of another actor is then exact: the changes `heads` name, the
-one each names as its `prev`, and so on down to one that isn't chained or has no `prev`, below
-which changes that aren't chained count by number, as they did. With no head for an actor, only
-their changes that aren't chained count, by number. A change with a number in `deps` that isn't
-reached this way was not seen. When a change on the way isn't in the folder, what is below it
-isn't reached; it is if that change arrives. Its author's own changes it had seen by number.
-Seeing a change is exact in:
+- `prev` is the last change its author signed with their key before it, in effect or not. With
+  none, it is left out, and the author's chain starts there.
+- `heads` gives, for each other actor in `deps`, the hash of the last change they signed with
+  their key, in effect or not; an actor who signed nothing is left out.
+- `saw` is there only in a change that judges others. For each actor it judges it lists runs,
+  `["<hash>", n]`: that change and the ones it leads to by `prev`, down to number `n`.
+
+What `saw` lists:
+
+- for a `revoke`, every change it had by the person, and by each of their programs: every actor
+  with a change saying it writes for them and signed with their key, in effect or not; and,
+  as for a `cancel_invite`, the claims it had of that person's invites;
+- for a `cancel_invite`, the claims it had of that invite;
+- for the owner's first `grant` or `invite`, the chained changes it had by everyone else.
+
+A change it had is one that arrived: in effect, refused, or one of several with its number. Of an
+actor's changes at most one is listed for a number: the one in effect; else the one signed with
+the actor's key, and when there are several, the one that the writer's earlier changes lead to
+(by their `heads`, `saw` and, from there, `prev`), or else the owner's changes, or else none;
+else, where none is signed, the only one that is neither signed nor chained. One refused over its
+clock isn't listed. A run stops above a number where another change, or none, is listed, and
+where the next change isn't here.
+
+A chained change had seen exactly what its `saw` lists, for an actor it lists: a change with a
+number within its `deps` that isn't in a run was not seen. A run whose end isn't in the folder
+covers nothing until that arrives. Its author's own changes it had seen by number. This decides:
 
 - a `revoke`'s cutoff (below): a change of that person's with a number within the `revoke`'s
   `deps` that the `revoke` hadn't seen is refused, whatever its own `deps` claim;
 - a `cancel_invite`, and a `revoke` of an inviter: which claim it had seen;
-- the owner's first `grant` and first `key`: a change with a number within their `deps` that
-  they hadn't seen is refused.
+- the owner's first `grant` or `invite`: a chained change with a number within its `deps` that it
+  hadn't seen is refused. Changes that aren't chained, signed or not, count there by number.
+
+A `revoke` or `cancel_invite` that isn't chained goes by number, as before.
 
 A reader refuses and lists a change (reason prefix `chain: `) that is chained but not signed;
-whose `heads` name its own author, an actor not in `deps`, or nothing for an actor; whose `prev`
-isn't among its author's changes here, while a signed change of theirs with the number just
-before it is in effect; or that isn't chained though its author made a chained change before it,
-or its `deps` include a number that was taken by a chained change and no other. Which of its
-author's changes `prev` names is never a reason. Two changes with one number are settled as
-before, with these rules among those each has to pass. A chained change may publish its author's
-key again, when it is the same key.
+whose `heads` name its own author or an actor not in `deps`; or that is signed and not chained, in
+a budget where the owner's first `key` came in a chained change. What `prev` names is never a
+reason. A chained change may publish its author's key again, when it is the same key.
 
 **Strangers to the first role.** The owner's first change holding a `grant` judges changes
 that never saw it in the same way: a change by an actor it didn't know of (no change within
@@ -2094,7 +2107,7 @@ readers refuse a newer version with a message to update.
   decisions.md, entry 97).
 - **Version 5** (2026-11-20): `profile`, and `key` in a `grant` (signed names and roles tied
   to keys; decisions.md, entry 103).
-- **Version 6** (2026-12-08): the `prev` and `heads` fields (chained changes; decisions.md,
+- **Version 6** (2026-12-08): the `prev`, `heads` and `saw` fields (chained changes; decisions.md,
   entry 104).
 
 ## Review files

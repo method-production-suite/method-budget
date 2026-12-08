@@ -1170,7 +1170,7 @@ mod tests {
         assert!(refused_why("not allowed: this person reads only").contains("role"));
         assert!(refused_why(method_core::log::FORK_REPLACED).contains("taken in instead"));
         assert!(refused_why(&format!("{}x", refused::FORK)).starts_with("Two different changes"));
-        assert!(refused_why(&format!("{}x", refused::CHAIN)).contains("follow"));
+        assert!(refused_why(&format!("{}x", refused::CHAIN)).contains("linked"));
         for text in [sig(why::MISMATCH), sig(why::NO_KEY), sig(why::CANT_CHECK)] {
             assert!(!text.contains('\u{2014}') && !text.contains('!'), "{text}");
         }

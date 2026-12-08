@@ -4169,23 +4169,27 @@ fn a_signed_change_names_the_ones_it_follows() {
     let grant = owner.changes().find(|c| c.grants()).unwrap().clone();
     assert_eq!(
         a.heads,
-        std::collections::BTreeMap::from([(actor(1), vec![hash(&grant)])])
+        std::collections::BTreeMap::from([(actor(1), hash(&grant))])
     );
     let b = second.chain.as_ref().unwrap();
     assert_eq!(b.prev, Some(hash(&first)));
-    assert_eq!(b.heads[&actor(1)], vec![hash(&grant)]);
-    // The owner's first role, the first signed change, has nothing to name.
-    assert_eq!(grant.chain, None);
+    assert_eq!(b.heads[&actor(1)], hash(&grant));
+    assert!(b.saw.is_empty(), "an edit judges nothing");
+    // The owner's first role, the first signed change, starts a chain.
+    assert_eq!(grant.chain, Some(method_core::log::Chain::default()));
     // A number taken by a change that isn't Jordan's is skipped.
     let junk = forged(actor(2), 3, &jordan, vec![title_op("Nope")]);
     assert!(owner.apply(junk).is_err());
     let id = owner.revoke(actor(2), "Remove", T).unwrap();
     let c = owner.change(id).unwrap();
     assert_eq!(c.deps.get(&actor(2)), 3);
-    assert_eq!(
-        c.chain.as_ref().unwrap().heads[&actor(2)],
-        vec![hash(&second)]
-    );
+    let run = chains::Run {
+        end: hash(&second),
+        from: 1,
+    };
+    let chain = c.chain.as_ref().unwrap();
+    assert_eq!(chain.heads[&actor(2)], hash(&second));
+    assert_eq!(chain.saw[&actor(2)], vec![run]);
 }
 
 #[test]
@@ -4359,17 +4363,16 @@ fn a_fork_is_refused_as_before_until_a_removal_settles_it() {
     assert_eq!(reader.change(second.id()), None);
     let third = change_of(&jordan, 2, 3);
     assert_eq!(reader.change(third.id()), Some(&third));
-    // Where only the other one came, the third doesn't follow it.
+    // Where only the other one came, it is taken in until the real one is.
     let only: Vec<Change> = written(&[&owner])
         .into_iter()
         .filter(|c| *c != second)
         .chain([other.clone()])
         .collect();
-    let log = reads(&only);
-    assert_eq!(
-        reason_of(&log, third.id()),
-        Some(format!("{}{}", refused::CHAIN, chains::why::PREV))
-    );
+    let mut log = reads(&only);
+    assert_eq!(log.change(third.id()), Some(&third));
+    let _ = log.apply(second.clone());
+    assert_eq!(log.change(second.id()), None);
     // The owner, who saw the real one, removes Jordan: it stands everywhere,
     // where the fork was known before the removal too.
     owner.revoke(actor(2), "Remove", T).unwrap();
@@ -4468,10 +4471,12 @@ fn changes_from_before_the_chain_keep_working() {
     assert!(owner2.rejected().is_empty(), "{:?}", owner2.rejected());
     let budget = normalized(&owner2.project().budget);
     let mut all = written(&[&owner2]);
-    // Numbers from the chain's start on, and the last before it, are exact.
-    let exact = [3, 4, 5].map(|s| {
+    // A removal by this version is exact for all of it.
+    let exact = [1, 2, 3, 4, 5].map(|s| {
         let c = change_of(&updated, 2, s);
-        instead(&c, 2, "Other", vec![title_op("Other")])
+        let mut ops = vec![title_op("Other")];
+        ops.extend(c.key().map(|key| Op::Key { key }));
+        instead(&c, 2, "Other", ops)
     });
     let mut rng = Rng::new(6);
     for other in exact.iter().map(Some).chain([None]) {
@@ -4487,45 +4492,78 @@ fn changes_from_before_the_chain_keep_working() {
             }
         }
     }
-    // Earlier ones go by number, as they did.
-    let first = change_of(&updated, 2, 2);
-    let mut given = all.clone();
-    given.push(instead(&first, 2, "Other", vec![title_op("Other")]));
-    assert_eq!(reads_at_once(&given).change(first.id()), None);
 }
 
-/// Whoever chains their changes, or has seen chained ones, doesn't stop.
+/// In a budget first given roles in this version, every signed change is
+/// chained, whatever it says it had seen and whatever else is in the folder.
 #[test]
 fn a_change_that_leaves_the_chain_is_refused() {
-    let (owner, jordan) = with_jordan(2);
+    let (mut owner, jordan) = with_jordan(2);
+    for n in 0..2 {
+        try_edit(&mut owner, |b| b.title = format!("Owner {n}"))
+            .unwrap()
+            .unwrap();
+    }
+    let mut contested = owner.clone();
+    // Something else under each of the owner's numbers since signing.
+    for c in owner.changes().filter(|c| c.actor == actor(1) && c.seq > 2) {
+        let mut junk = instead(c, 66, "Junk", vec![title_op("Junk")]);
+        junk.chain = None;
+        for sig in [None, junk.sig] {
+            junk.sig = sig;
+            let _ = contested.apply(junk.clone());
+        }
+    }
     let why = |c: &Change| {
-        let mut log = owner.clone();
-        let _ = log.apply(c.clone());
-        reason_of(&log, c.id())
+        let mut reasons = Vec::new();
+        for log in [&owner, &contested] {
+            let mut log = log.clone();
+            let _ = log.apply(c.clone());
+            reasons.push(reason_of(&log, c.id()));
+        }
+        assert_eq!(reasons[0], reasons[1]);
+        reasons.remove(0)
     };
-    let next = forged(actor(2), 3, &jordan, vec![title_op("Next")]);
-    let signed = |mut c: Change| {
-        c.sig = Some(TestKey(2).sign(&c));
+    let signed = |mut c: Change, k: u8| {
+        c.sig = Some(TestKey(k).sign(&c));
         c
     };
-    assert_eq!(why(&signed(next.clone())), None, "as an app would write it");
+    let next = forged(actor(2), 3, &jordan, vec![title_op("Next")]);
+    assert_eq!(why(&signed(next.clone(), 2)), None, "as an app writes it");
     let said = |w: &str| Some(format!("{}{w}", refused::CHAIN));
-    let mut c = next.clone();
-    c.chain = None;
-    assert_eq!(why(&signed(c.clone())), said(chains::why::MISSING));
-    // Saying it had seen only the budget's first change.
-    c.deps = Frontier::new();
-    c.deps.advance(actor(1), 1);
-    assert_eq!(why(&signed(c)), said(chains::why::MISSING));
-    // Following one that isn't here, where another has its place.
-    let mut c = next.clone();
-    c.chain.as_mut().unwrap().prev = Some(method_core::log::ChangeHash([7; 32]));
-    assert_eq!(why(&signed(c)), said(chains::why::PREV));
+    let mut first = Frontier::new();
+    first.advance(actor(1), 1);
+    for deps in [next.deps.clone(), first.clone()] {
+        let mut c = next.clone();
+        c.chain = None;
+        c.deps = deps;
+        assert_eq!(why(&signed(c, 2)), said(chains::why::MISSING));
+    }
+    // The very first change of the first person given a role.
+    let start = signed_budget();
+    for deps in [start.frontier().clone(), first] {
+        let mut c = forged(actor(2), 1, &start, vec![title_op("First")]);
+        c.ops.push(Op::Key {
+            key: PublicKey([2; 32]),
+        });
+        c.chain = None;
+        c.deps = deps;
+        let c = signed(c, 2);
+        let mut log = start.clone();
+        assert!(log.apply(c.clone()).is_err());
+        assert_eq!(reason_of(&log, c.id()), said(chains::why::MISSING));
+    }
     // Naming someone it hadn't seen.
     let mut c = next.clone();
     let h = method_core::log::ChangeHash([7; 32]);
-    c.chain.as_mut().unwrap().heads.insert(actor(44), vec![h]);
-    assert_eq!(why(&signed(c)), said(chains::why::MALFORMED));
+    c.chain.as_mut().unwrap().heads.insert(actor(44), h);
+    assert_eq!(why(&signed(c, 2)), said(chains::why::MALFORMED));
+    // What it names before it is never a reason.
+    for prev in [None, Some(h)] {
+        let mut c = next.clone();
+        c.chain.as_mut().unwrap().prev = prev;
+        assert_eq!(why(&signed(c, 2)), None);
+    }
 }
 
 /// A budget that doesn't sign its changes doesn't take chained ones.
@@ -4535,7 +4573,7 @@ fn an_unsigned_change_isnt_chained() {
     let mut c = forged(actor(2), 1, &owner, vec![title_op("x")]);
     c.chain = Some(method_core::log::Chain {
         prev: Some(method_core::log::ChangeHash([7; 32])),
-        heads: Default::default(),
+        ..Default::default()
     });
     let mut log = owner.clone();
     assert!(matches!(
@@ -4626,7 +4664,7 @@ fn the_owners_first_role_keeps_the_changes_it_had_seen() {
 #[test]
 fn a_removal_keeps_everything_seen_however_it_was_linked() {
     for wild in 0..3 {
-        let (mut owner, mut jordan) = with_jordan(4);
+        let (mut owner, jordan) = with_jordan(4);
         let mut next = forged(actor(2), 5, &jordan, vec![title_op("Fifth")]);
         next.chain.as_mut().unwrap().prev = match wild {
             0 => None,
@@ -4634,19 +4672,11 @@ fn a_removal_keeps_everything_seen_however_it_was_linked() {
             _ => Some(TestVerifier.hash(&change_of(&owner, 1, 2))),
         };
         next.sig = Some(TestKey(2).sign(&next));
-        let taken = owner.apply(next.clone()).is_ok();
-        let _ = jordan.apply(next.clone());
+        owner.apply(next.clone()).unwrap();
         owner.revoke(actor(2), "Remove", T).unwrap();
         let budget = normalized(&owner.project().budget);
-        let heads = &owner
-            .changes()
-            .last()
-            .unwrap()
-            .chain
-            .as_ref()
-            .unwrap()
-            .heads;
-        assert_eq!(heads[&actor(2)].len(), 2, "both ends");
+        let saw = &owner.changes().last().unwrap().chain.as_ref().unwrap().saw;
+        assert!(saw[&actor(2)].len() >= 2, "{saw:?}");
         let mut all = written(&[&owner]);
         for seq in [2, 3, 4] {
             let c = change_of(&jordan, 2, seq);
@@ -4658,7 +4688,7 @@ fn a_removal_keeps_everything_seen_however_it_was_linked() {
                 let c = change_of(&jordan, 2, seq);
                 assert_eq!(log.change(c.id()), Some(&c));
             }
-            assert_eq!(log.change(next.id()).is_some(), taken);
+            assert_eq!(log.change(next.id()), Some(&next));
         });
     }
 }
@@ -4775,16 +4805,28 @@ fn chained_histories(seeds: std::ops::Range<u64>) {
         let mut extra: Vec<Change> = Vec::new();
         let mut all: Vec<Change> = Vec::new();
         let mut was_out = BTreeSet::new();
-        for round in 0..5 {
+        for round in 0..5u64 {
             for (i, log) in logs.iter_mut().enumerate() {
                 let n = i as u8 + 1;
-                // Someone updates: the same history, read afresh.
-                if round == 1 {
-                    let mut fresh = keyed(
-                        Log::new(log.actor(), Ids::seeded(seed * 10 + i as u64)),
-                        Some(n),
-                    );
-                    deliver_all(&mut fresh, &written(&[log]));
+                // The budget is opened again, from all that computer has read
+                // in some other order, in this version from here on.
+                if round > 0 {
+                    let mut had = written(&[log]);
+                    had.extend(log.forks().iter().map(|(c, _)| c.clone()));
+                    had.extend(log.pending().iter().cloned());
+                    rng.shuffle(&mut had);
+                    let ids = seed * 1000 + round * 10 + i as u64;
+                    let mut fresh = keyed(Log::new(log.actor(), Ids::seeded(ids)), Some(n));
+                    fresh.set_genesis(ChangeId {
+                        actor: actor(1),
+                        seq: 1,
+                    });
+                    if rng.chance(50) {
+                        fresh.apply_all(had);
+                    } else {
+                        deliver_all(&mut fresh, &had);
+                    }
+                    assert_eq!(fresh.frontier(), log.frontier(), "seed {seed}");
                     *log = fresh;
                 }
                 let p = log.project();
@@ -5063,4 +5105,320 @@ fn work_made_while_waiting_for_the_real_change_stays() {
         assert_eq!(log.project().budget.title, "Riley 2");
         assert_eq!(log.change(real.id()), Some(&real));
     });
+}
+
+fn open_again(all: &[Change], n: u8, rng: &mut Rng) -> Log {
+    let mut all = all.to_vec();
+    rng.shuffle(&mut all);
+    let seed = 5000 + rng.below(1000);
+    let mut log = keyed(Log::new(actor(n), Ids::seeded(seed)), Some(n));
+    log.set_genesis(ChangeId {
+        actor: actor(1),
+        seq: 1,
+    });
+    log.apply_all(all);
+    log
+}
+
+/// A change held back until after its author's removal stays out, and what
+/// the remover had stays as it was: with or without a link to it, and with
+/// the numbers before a first signed change taken by something else.
+#[test]
+fn what_is_held_back_until_after_a_removal_stays_out() {
+    for case in 0..4 {
+        let (mut owner, mut jordan) = with_jordan(if case == 3 { 0 } else { 2 });
+        let n = if case == 3 { 1 } else { 3 };
+        let junk = forged(actor(2), n, &jordan, vec![title_op("Junk")]);
+        let mut held = forged(actor(2), n, &jordan, vec![title_op("Held")]);
+        if case == 3 {
+            held.ops.push(Op::Key {
+                key: PublicKey([2; 32]),
+            });
+        }
+        chain(&jordan, &mut held);
+        held.sig = Some(TestKey(2).sign(&held));
+        let _ = jordan.apply(junk.clone());
+        let _ = owner.apply(junk.clone());
+        let mut next = forged(actor(2), n + 1, &jordan, vec![title_op("Next")]);
+        next.ops.push(Op::Key {
+            key: PublicKey([2; 32]),
+        });
+        if case != 3 {
+            next.ops.pop();
+        }
+        next.chain.as_mut().unwrap().prev = match case {
+            0 | 3 => None,
+            1 => Some(TestVerifier.hash(&held)),
+            _ => next.chain.as_ref().unwrap().prev,
+        };
+        next.sig = Some(TestKey(2).sign(&next));
+        owner.apply(next.clone()).unwrap();
+        owner.revoke(actor(2), "Remove", T).unwrap();
+        let had = written(&[&owner]);
+        let check = |log: &Log| {
+            assert_eq!(log.change(held.id()), None, "case {case}");
+            assert_eq!(log.change(next.id()), Some(&next), "case {case}");
+            assert_eq!(log.project().budget.title, "Next", "case {case}");
+        };
+        settles_on(&had, check);
+        let mut all = had.clone();
+        all.push(held.clone());
+        settles_on(&all, check);
+        // Posing as from before roles, without a signature or a link.
+        let mut old = held.clone();
+        old.chain = None;
+        old.sig = None;
+        old.deps = Frontier::new();
+        old.deps.advance(actor(1), 1);
+        old.deps.advance(actor(2), n - 1);
+        old.ops.truncate(1);
+        all.push(old);
+        settles_on(&all, check);
+    }
+}
+
+/// Second changes signed under numbers the remover had already built on don't
+/// take the first ones out, though the budget was opened again in between.
+#[test]
+fn second_changes_dont_displace_the_first_ones_a_remover_had_named() {
+    let mut rng = Rng::new(31);
+    for by_owner in [true, false] {
+        for _ in 0..8 {
+            let mut owner = signed_budget();
+            owner.grant(actor(3), Role::Admin, "Riley", T).unwrap();
+            let mut jordan = signed_follower(2, &owner, 2);
+            for n in 0..3 {
+                try_edit(&mut jordan, |b| b.title = format!("Jordan {n}"))
+                    .unwrap()
+                    .unwrap();
+            }
+            send(&jordan, &mut owner);
+            try_edit(&mut owner, |b| b.title = "Owner".into())
+                .unwrap()
+                .unwrap();
+            let mut all = written(&[&owner]);
+            for seq in 1..=3 {
+                let c = change_of(&jordan, 2, seq);
+                let mut ops = vec![title_op("Second")];
+                ops.extend(c.key().map(|key| Op::Key { key }));
+                all.push(instead(&c, 2, "Second", ops));
+            }
+            // The owner, whose own edit named them, or Riley, whose hasn't.
+            let n = if by_owner { 1 } else { 3 };
+            let mut remover = open_again(&all, n, &mut rng);
+            if !by_owner {
+                remover.publish_key("Key", T).unwrap().unwrap();
+            }
+            for seq in 1..=3 {
+                assert_eq!(remover.change(change_of(&jordan, 2, seq).id()), None);
+            }
+            remover.revoke(actor(2), "Remove", T).unwrap();
+            all.extend(
+                written(&[&remover])
+                    .into_iter()
+                    .filter(|c| c.actor == actor(n)),
+            );
+            let mut seen = BTreeSet::new();
+            all.retain(|c| seen.insert(TestVerifier.hash(c)));
+            settles_on(&all, |log| {
+                for seq in 1..=3 {
+                    let c = change_of(&jordan, 2, seq);
+                    assert_eq!(log.change(c.id()), Some(&c));
+                }
+                assert_eq!(log.project().budget.title, "Owner");
+            });
+        }
+    }
+}
+
+/// Two changes under one number that nobody had named: a removal names
+/// neither, so it doesn't matter which of them a computer has; and where two
+/// chains meet at a number, one of them stops above it.
+#[test]
+fn a_removal_names_one_change_a_number() {
+    for named in [false, true] {
+        let (mut owner, jordan) = with_jordan(1);
+        let mut sides = Vec::new();
+        for side in 0..2 {
+            let mut l = keyed(Log::new(actor(2), Ids::seeded(60 + side)), Some(2));
+            deliver_all(&mut l, &written(&[&jordan]));
+            for n in 0..=side {
+                try_edit(&mut l, |b| b.title = format!("Side {side} {n}"))
+                    .unwrap()
+                    .unwrap();
+            }
+            sides.push(l);
+        }
+        // Side 0 has number 2, side 1 numbers 2 and 3, 3 following its own 2.
+        let a = change_of(&sides[0], 2, 2);
+        let b = change_of(&sides[1], 2, 2);
+        let after = change_of(&sides[1], 2, 3);
+        if named {
+            owner.apply(a.clone()).unwrap();
+            try_edit(&mut owner, |b| b.title = "Owner".into())
+                .unwrap()
+                .unwrap();
+        }
+        deliver_all(&mut owner, &[a.clone(), b.clone(), after.clone()]);
+        assert_eq!(owner.change(a.id()), None, "a fork");
+        owner.revoke(actor(2), "Remove", T).unwrap();
+        let revoke = owner.changes().last().unwrap().clone();
+        let runs = &revoke.chain.as_ref().unwrap().saw[&actor(2)];
+        let mut covered = BTreeSet::new();
+        for run in runs {
+            assert!(covered.insert(run.end), "{runs:?}");
+        }
+        let all = written(&[&owner]);
+        let without = |gone: &[&Change]| -> Vec<Change> {
+            all.iter().filter(|c| !gone.contains(c)).cloned().collect()
+        };
+        for given in [
+            [&all[..], &[a.clone(), b.clone()]].concat(),
+            [without(&[&a, &b]), vec![a.clone()]].concat(),
+            [without(&[&a, &b]), vec![b.clone()]].concat(),
+        ] {
+            let has = given.contains(&a);
+            settles_on(&given, |log| {
+                assert_ne!(log.change(b.id()), Some(&b));
+                assert_eq!(log.change(a.id()) == Some(&a), named && has);
+                // A run whose end isn't here covers nothing: not their key.
+                if has || !named {
+                    assert_eq!(log.change(after.id()), Some(&after));
+                }
+            });
+        }
+    }
+}
+
+/// Two people remove the same person, having had different changes of
+/// theirs: what both had stays.
+#[test]
+fn two_removals_keep_what_both_had() {
+    let mut owner = signed_budget();
+    owner.grant(actor(3), Role::CoOwner, "Kim", T).unwrap();
+    let mut kim = signed_follower(3, &owner, 3);
+    kim.publish_key("Key", T).unwrap().unwrap();
+    send(&kim, &mut owner);
+    let mut jordan = signed_follower(2, &owner, 2);
+    for n in 0..4 {
+        try_edit(&mut jordan, |b| b.title = format!("Jordan {n}"))
+            .unwrap()
+            .unwrap();
+    }
+    let own: Vec<Change> = (1..=4).map(|s| change_of(&jordan, 2, s)).collect();
+    let other = instead(&own[2], 2, "Other", vec![title_op("Other")]);
+    // The owner had 1, 2 and 3; Kim 1, 2, the other 3, and 4.
+    deliver_all(&mut owner, &own[..3]);
+    deliver_all(
+        &mut kim,
+        &[&own[..2], &[other.clone(), own[3].clone()]].concat(),
+    );
+    owner.revoke(actor(2), "Remove", T).unwrap();
+    kim.revoke(actor(2), "Remove", T).unwrap();
+    let mut all = written(&[&owner, &kim]);
+    all.extend([own[2].clone(), other]);
+    let mut seen = BTreeSet::new();
+    all.retain(|c| seen.insert(TestVerifier.hash(c)));
+    settles_on(&all, |log| {
+        let applied: Vec<&Change> = log.changes().filter(|c| c.actor == actor(2)).collect();
+        assert_eq!(applied, vec![&own[0], &own[1]]);
+    });
+}
+
+/// A removal lists a program of the person's whose own word that it writes
+/// for them is out just then, so its work stays when that comes back.
+#[test]
+fn a_removal_lists_a_program_whose_link_is_out() {
+    let mut owner = signed_budget();
+    owner.grant(actor(3), Role::Admin, "Riley", T).unwrap();
+    owner.grant(actor(4), Role::CoOwner, "Kim", T).unwrap();
+    let mut jordan = signed_follower(2, &owner, 2);
+    jordan.publish_key("Key", T).unwrap().unwrap();
+    let mut riley = signed_follower(3, &owner, 3);
+    riley.publish_key("Key", T).unwrap().unwrap();
+    let keys = written(&[&jordan, &riley]);
+    let mut kim = signed_follower(4, &owner, 4);
+    for l in [&mut owner, &mut kim, &mut riley] {
+        deliver_all(l, &keys);
+    }
+    // Riley removes Jordan without having heard of Jordan's program.
+    let mut tool = signed_follower(12, &owner, 2);
+    tool.acts_for(actor(2), "For Jordan", T).unwrap();
+    let work = try_edit(&mut tool, |b| b.title = "Program".into())
+        .unwrap()
+        .unwrap();
+    riley.revoke(actor(2), "Remove", T).unwrap();
+    deliver_all(&mut owner, &written(&[&riley, &tool]));
+    assert_eq!(owner.change(work), None);
+    // The owner lets Jordan back in, then removes them again, and Kim's
+    // removal of Riley undoes Riley's.
+    owner.grant(actor(2), Role::Editor, "Back", T).unwrap();
+    owner.revoke(actor(2), "Remove", T).unwrap();
+    kim.revoke(actor(3), "Remove", T).unwrap();
+    let all = written(&[&owner, &tool, &riley, &kim]);
+    settles_on(&all, |log| {
+        assert!(log.change(work).is_some(), "{:?}", reason_of(log, work));
+        assert_eq!(log.person_of(actor(12)), actor(2));
+        assert!(log.removed(actor(2)));
+    });
+}
+
+/// Someone still on an older version is removed, then let back in.
+#[test]
+fn someone_on_an_older_version_is_removed_and_let_back_in() {
+    let mut owner = keyed(adopt(1, &sample()), Some(1));
+    owner.write_unchained();
+    owner.grant(actor(2), Role::Editor, "Jordan", T).unwrap();
+    let mut jordan = signed_follower(2, &owner, 2);
+    jordan.write_unchained();
+    let edit = |log: &mut Log, t: &str| try_edit(log, |b| b.title = t.into()).unwrap().unwrap();
+    let early = [edit(&mut jordan, "Old 1"), edit(&mut jordan, "Old 2")];
+    // The owner updates, removes Jordan, and lets them back in.
+    let mut rng = Rng::new(1);
+    let mut owner = open_again(&written(&[&owner, &jordan]), 1, &mut rng);
+    owner.revoke(actor(2), "Remove", T).unwrap();
+    let unseen = edit(&mut jordan, "Unseen");
+    owner.grant(actor(2), Role::Editor, "Back", T).unwrap();
+    let mut jordan = open_again(&written(&[&owner, &jordan]), 2, &mut rng);
+    let late = edit(&mut jordan, "Back");
+    settles_on(&written(&[&owner, &jordan]), |log| {
+        for id in early.iter().chain([&late]) {
+            assert!(log.change(*id).is_some());
+        }
+        assert_eq!(log.change(unseen), None);
+        assert_eq!(log.project().budget.title, "Back");
+    });
+}
+
+/// In a budget from before, someone who goes on writing as an older version
+/// does gains nothing by it once they are removed.
+#[test]
+fn a_removal_is_exact_for_unchained_changes_too() {
+    let mut owner = keyed(adopt(1, &sample()), Some(1));
+    owner.write_unchained();
+    owner.grant(actor(2), Role::Editor, "Jordan", T).unwrap();
+    let mut jordan = signed_follower(2, &owner, 2);
+    jordan.write_unchained();
+    for n in 0..3 {
+        try_edit(&mut jordan, |b| b.title = format!("Jordan {n}"))
+            .unwrap()
+            .unwrap();
+    }
+    let mut owner = open_again(&written(&[&owner, &jordan]), 1, &mut Rng::new(2));
+    owner.revoke(actor(2), "Remove", T).unwrap();
+    let all = written(&[&owner]);
+    for seq in 1..=3 {
+        let c = change_of(&jordan, 2, seq);
+        let mut ops = vec![title_op("Other")];
+        ops.extend(c.key().map(|key| Op::Key { key }));
+        let other = instead(&c, 2, "Other", ops);
+        let with = [&all[..], std::slice::from_ref(&other)].concat();
+        settles_on(&with, |log| {
+            assert_eq!(log.change(c.id()), Some(&c));
+            assert_eq!(log.project().budget.title, "Jordan 2");
+        });
+        // Where the real one isn't.
+        let without: Vec<Change> = with.iter().filter(|x| **x != c).cloned().collect();
+        settles_on(&without, |log| assert_eq!(log.change(c.id()), None));
+    }
 }

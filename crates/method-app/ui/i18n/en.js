@@ -3977,7 +3977,7 @@ export default {
   "shared.pick_category": "Pick at least one category for this person to edit.",
   "shared.read_only_ask": "You can read this budget but not change it. {owner} sets who may change what.",
   "shared.redid_skipped": "Redid “{label}”. {skips}",
-  "shared.refused.chain": "It doesn’t follow the changes it should, so it may have been put in place of another one.",
+  "shared.refused.chain": "It isn’t linked to the changes before it as it should be, so it may have been put in place of another one.",
   "shared.refused.didnt_fit": "It didn’t fit the budget as it stood.",
   "shared.refused.fork": "Two different changes claim to be the same change by this person, so neither was taken in.",
   "shared.refused.fork_refused_too": "It claimed the same place as another of this person’s changes, and neither fits.",

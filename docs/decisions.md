@@ -5673,11 +5673,10 @@ the release after 0.10.0. Docs/FORMAT.md, "Chained changes", has the rules and d
 a person sees; this records the choices.
 
 - **What is chained.** A signed change gains `prev`, the SHA-256 of the last change its author
-  signed before it, and `heads`, the same for each other person in `deps`. The hash covers
-  the change's line as signed, signature included. `method_core::log::chain` follows the hashes
-  (`Seen::saw`), and a removal, a cancelled invite, the removal of an inviter, and the owner's
-  first role and key go by exactly what they name. The change the remover had taken in stands
-  on every computer and a different one with its number is left out, whichever arrives first.
+  signed before it, and `heads`, the same for each other person in `deps`. A change that judges
+  others gains `saw`: exactly which of their changes it had. The hash covers the change's line as
+  signed, signature included. The change the remover had taken in stands on every computer, and a
+  different one with its number is left out, whichever arrives first.
 - **History format 6** (`LOG_FORMAT_CHAINED`). `budget.json` and every segment holding a chained
   change say 6, and Method Budget 0.10.0 and older refuse the folder as newer than they read.
   Everyone sharing a budget updates together; the release notes say so near the top.
@@ -5685,49 +5684,55 @@ a person sees; this records the choices.
   key, a name, an invite's seal) is chained only once some change in the budget is
   (`Log::sealed`), so looking at a budget in the new version doesn't lock out the people still
   on the old one.
-- **Older changes keep working.** The chain starts at each person's first chained change, which
-  names the last one before it; below that, numbers count as they did. Someone who still has the
-  old version open when the budget moves on goes on writing as before, and it is all taken in.
-  But whoever has made a chained change, or seen one, chains theirs: a change that doesn't is
-  refused (`chain::why::MISSING`). What its author had seen counts where that number was only
-  ever taken by a chained change, so nothing that arrives later turns an older change away.
-- **What a person signed is named, in effect or not.** Whether a change is in effect can turn
-  back: a removal leaves it out, and a removal of the remover brings it in again. Whether a change is
-  signed with its author's key doesn't turn with roles or removals. And nothing written by
-  someone else in a person's place is signed with that person's key, so none is ever in their
-  chain.
-- **Which earlier change is named is never a reason to refuse.** Otherwise a change that goes
-  missing for a while and returns would cost the work made meanwhile. Instead a removal, and
-  every change that judges others, names all the ends of each person's chain it had (nearly
-  always one), so it covers everything of theirs it had seen however they linked it. A
-  change is refused only while the one it names isn't here and its author's signed change just
-  before it is another: a fork, until the one it names arrives.
+- **A removal lists, and counts nothing by number.** It lists every change it had of the person
+  and their programs, signed or not, chained or not, and nothing else with a number up to its
+  cutoff counts. The links keep the list short: a run is one change and those it leads to, down to
+  a number, and it stops where the remover's own copy of the chain did. A cancelled invite, and
+  the removal of an inviter, list the claims they had.
+- **Older changes keep working.** Someone who still has the old version open when the budget moves
+  on goes on writing as before, and it is all taken in. A removal made in this version is exact for
+  those changes too. In a budget first given roles in this version, though, nobody who signs can be
+  on an older one, so there every signed change must be chained (`Bounds::must_chain`).
+- **What a person signed is named, in effect or not.** Whether a change is in effect can turn back:
+  a removal leaves it out, and a removal of the remover brings it in again. Whether a change is
+  signed with its author's key doesn't turn with roles or removals. And nothing written by someone
+  else in a person's place is signed with that person's key.
+- **Nothing is refused for what it names before it.** A change that goes missing for a while and
+  returns would otherwise cost the work made meanwhile.
+- **One change a number.** Of several a person signed under one number, a removal lists the one in
+  effect, else the one the remover's own earlier changes lead to, else the owner's, else none: the
+  order things arrived in isn't kept, and what someone built on is. A change refused over its clock
+  isn't listed, since what else has arrived decides that.
 - **The same key twice is one key.** Someone whose key was out when they wrote puts it in again;
   when the first comes back, the second, if chained, no longer counts against their change.
-- **The first signed change isn't chained**: there is nothing signed before it to name.
-- **What can't be followed isn't kept.** If a removal names a change that this computer doesn't
-  have under its number, that person's chained and earlier changes up to it wait out until it
-  arrives. Keeping them would let others stand in for them.
+- **What can't be followed isn't kept.** If the end of a run isn't on this computer, what it leads
+  to waits out until it arrives. Keeping it would let others stand in for it.
 - **Two changes with one number** are refused as before (decision 89), now with these rules
-  among the ones each has to pass, and removing their author settles
-  them: the one the remover had, or had first, is the one seen.
+  among the ones each has to pass, and removing their author settles them by the one it lists, if
+  any.
 - **Cost.** In the file each hash is 64 characters, plus the person's id in `heads`: about 80
-  bytes a change and 140 more per other person in the budget. No new crate.
-- **Left as it was.** Changes from before the chain go by number.
+  bytes a change and 135 more per other person in the budget. A removal adds about 80 for each run:
+  usually one, and one for each change the person made before the chain. No new crate.
+- **Left as it was.** A removal made on 0.10.0 or older goes by number. So do changes from before
+  signing, for the owner's first role: what decision 89 leaves open before then stays as it is.
 
-Tests. Engine: what a change names; seven kinds of substitute after a removal in 24 orders each,
-one by one and all at once; a computer that never gets the real changes, and then does; a planted
-change in someone's number; a fork without a removal and then with one; a person let back in; a
-removal undone after they were, and other ways a change comes back after work was made without
-it; a removal of someone who linked their changes oddly; old and mixed histories; a change that leaves the chain; a cancelled invite; the owner's first role;
-and a property test of forks, forgeries, removals by the owner, a co-owner and admins that are
-undone in turn, and old and new writers, in random orders
+Tests. Engine: what a change names; seven kinds of substitute after a removal in 24 orders
+each, one by one and all at once; a change held back until after one; second changes under
+numbers already built on; two changes under one number with either missing; two removals with
+different lists; a program whose link is out; someone on an older version removed and let back
+in; a computer that never gets the real changes, and then does; a planted change in someone's
+number; a fork without a removal and then with one; a person let back in; a removal undone
+after they were, and other ways a change comes back after work was made without it; a removal
+of someone who linked their changes oddly; old and mixed histories; a change that leaves the
+chain; a cancelled invite; the owner's first role; and a property test of forks, forgeries,
+removals by the owner, a co-owner and admins that are undone in turn, old and new writers, and
+budgets opened again from a shuffled folder
 (`forks_removals_and_mixed_formats_converge_in_any_order`, 16 histories; 2,000 run once): every
 computer ends alike, and nothing by anyone who kept to the app is left out for its place in a
-chain. Format, with
-real signatures: opening leaves every byte and an edit raises the format; old and new versions in
-one folder, rolled segments included; a removal through the folder; a hash is the same once read
-back. The fuzz target for the shared folder hashes and follows what it reads.
+chain. Format, with real signatures: opening leaves every byte and an edit raises the format;
+old and new versions in one folder, rolled segments included; a removal through the folder; a
+hash is the same once read back, and fixed for unsigned changes. The fuzz target for the shared
+folder hashes and follows what it reads.
 
 ## 105. Invite links carry the owner's key (2026-12-08, the owner's decision)
 
@@ -5753,9 +5758,10 @@ through MOrg, the owner said yes, for the same release as 104.
   without `o` joins as before. A key in the link that can't be read is refused as a broken link,
   never taken for none.
 
-Tests: the link with and without a key, and with a broken one; joining with the key, with another
-one (nothing is written), without one, after the owner moved and the key is trusted, and where the
-owner has no key; a wrong link and then the right one; a remembered key kept; nothing remembered on the owner's own computer.
+Tests: the link with and without a key, and with a broken one; joining with the key, with
+another one (nothing is written), without one, after the owner moved and the key is trusted,
+and where the owner has no key; a wrong link and then the right one; a remembered key kept;
+nothing remembered on the owner's own computer.
 
 ## 106. A category or account in its own tab, and JSON in the Export menu (2026-12-06)
 

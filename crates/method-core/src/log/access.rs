@@ -320,12 +320,6 @@ impl Bound {
             && !self.known.contains(&change.actor)
             && !change.deps.includes(self.id)
     }
-
-    /// Whether `change` has a number this one had seen, and isn't the change
-    /// it had seen there (decisions.md, entry 104).
-    fn displaces(&self, chains: &Chains, change: &Change, hash: Option<ChangeHash>) -> bool {
-        self.seen.deps.includes(change.id()) && !self.seen.saw(chains, change, hash)
-    }
 }
 
 /// A removal: who, and everything the remover had seen.
@@ -454,7 +448,9 @@ impl Bounds {
         {
             return true;
         }
-        if new.displaced(chains, change, hash) != old.displaced(chains, change, hash) {
+        if new.displaced(chains, change, hash) != old.displaced(chains, change, hash)
+            || new.must_chain(change) != old.must_chain(change)
+        {
             return true;
         }
         if state.owner() == Some(change.actor) {
@@ -498,7 +494,16 @@ impl Bounds {
         [&self.roles, &self.signing]
             .into_iter()
             .flatten()
-            .any(|b| b.displaces(chains, change, hash))
+            .any(|b| b.seen.displaces(chains, change, hash))
+    }
+
+    /// Whether `change` should be chained and isn't (decisions.md, entry
+    /// 104): it is signed, in a budget whose owner's key came chained, so
+    /// that everyone who signs there reads this format.
+    pub fn must_chain(&self, change: &Change) -> bool {
+        change.sig.is_some()
+            && change.chain.is_none()
+            && self.signing.as_ref().is_some_and(|s| s.seen.saw.is_some())
     }
 
     /// Whether `change` must be signed: its author has a key (or publishes
