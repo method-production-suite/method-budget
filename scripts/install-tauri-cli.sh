@@ -42,7 +42,15 @@ fi
 mkdir -p "$work/out"
 case "$asset" in
   *.tgz) tar -xzf "$work/$asset" -C "$work/out" ;;
-  *.zip) unzip -q "$work/$asset" -d "$work/out" ;;
+  *.zip)
+    if command -v unzip >/dev/null; then
+      unzip -q "$work/$asset" -d "$work/out"
+    else
+      # GitHub's Windows runners have no unzip in Git Bash (first seen 14 Dec
+      # 2026). PowerShell is always there, and wants Windows paths.
+      powershell.exe -NoProfile -NonInteractive -Command \
+        "Expand-Archive -LiteralPath '$(cygpath -w "$work/$asset")' -DestinationPath '$(cygpath -w "$work/out")' -Force"
+    fi ;;
 esac
 
 bin="${CARGO_HOME:-$HOME/.cargo}/bin"
